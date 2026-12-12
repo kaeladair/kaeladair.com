@@ -27,14 +27,16 @@ let link=resource.dataset.src
 if(!link)link=URL.createObjectURL(new Blob([resource.textContent],{type:'text/javascript'}))
 else link=new URL(link,document.baseURI).href
 
-export async function connect({keys,masks,onResize,onLost,restOnly,onDetail,onLight,desk,onComputer}){
+export async function connect({keys,masks,onResize,onLost,restOnly,onDetail,onLight,desk,onComputer,onLook}){
  const mesh=get('geometry')
  const image=get('city')
  const absolute=data=>data.startsWith('./')?new URL(data,document.baseURI).href:'data:image/webp;base64,'+data
  const geometry=mesh.dataset.src?new URL(mesh.dataset.src,document.baseURI).href:Uint8Array.from(atob(mesh.textContent),v=>v.charCodeAt(0))
- const maskSources=masks.map(data=>data.startsWith('./')?new URL(data,document.baseURI).href:'data:application/octet-stream;base64,'+data)
- const monitors=desk.map(group=>group.map((item,k)=>k<8?absolute(item):item.startsWith('./')?new URL(item,document.baseURI).href:'data:application/octet-stream;base64,'+item))
- const params={geometry,maskSources,monitors,keys:keys.map((list,i)=>(restOnly&&i<2?list.slice(0,1):list).map(absolute)),city:image.src,peaks:restOnly?'':get('lamps').textContent,config:{...settings(),restOnly}}
+ const bytes=data=>data.startsWith('./')?new URL(data,document.baseURI).href:'data:application/octet-stream;base64,'+data
+ const groups=(list,count)=>list.map(group=>group.map((value,k)=>k<count?absolute(value):bytes(value)))
+ const maskSources=masks.map(bytes),monitors=groups(desk,8)
+ const looks=groups(JSON.parse(get('looks').textContent),2)
+ const params={geometry,maskSources,monitors,looks,keys:keys.map((list,i)=>(restOnly&&i<2?list.slice(0,1):list).map(absolute)),city:image.src,peaks:restOnly?'':get('lamps').textContent,config:{...settings(),restOnly}}
  let canvas=get('court')
  const canOffload=typeof Worker==='function'&&typeof canvas.transferControlToOffscreen==='function'&&typeof OffscreenCanvas==='function'
  if(canOffload&& !(__TEST__&&new URLSearchParams(location.search).has('mainthread'))){
@@ -53,9 +55,9 @@ export async function connect({keys,masks,onResize,onLost,restOnly,onDetail,onLi
     const fail=reason=>{worker.terminate();if(started)onLost(reason);else reject(reason)}
     worker.onerror=e=>fail(new Error(e.message||'Offscreen rendering unavailable'))
     worker.onmessage=({data})=>{
-     if(data.type==='computer'){onComputer(data.phone,data.ok,data.error)}else if(data.type==='light'){onLight(data.img)}else if(data.type==='detail'){onDetail?.(data.mesh)}else if(data.type==='prepared'){
+     if(data.type==='look'){onLook(data.id,data.ok,data.error)}else if(data.type==='computer'){onComputer(data.phone,data.ok,data.error)}else if(data.type==='light'){onLight(data.img)}else if(data.type==='detail'){onDetail?.(data.mesh)}else if(data.type==='prepared'){
       worker.postMessage({action:'build'})
-     }else if(data.type==='ready'){started=true;resolve({draw,size,sample:seconds=>worker.postMessage({action:'sample',seconds}),thread:'worker',config:params.config})}
+     }else if(data.type==='ready'){started=true;resolve({draw,size,warm:()=>worker.postMessage({action:'warm'}),sample:seconds=>worker.postMessage({action:'sample',seconds}),thread:'worker',config:params.config})}
      else if(data.type==='drew'){
       busy=false
       if(queued){let args=queued;queued=null;if(!restOnly||onDeck())draw(...args)}
@@ -81,7 +83,7 @@ export async function connect({keys,masks,onResize,onLost,restOnly,onDetail,onLi
   document.head.append(tag)
  })
  params.config={...settings(),restOnly}
- const view=await window.CourtyardEngine.engine({...params,canvas,onLight,onComputer,onDetail:restOnly?onDetail:null,beforeBuild:params.config.lite&&restOnly?awaitDeck:null})
+ const view=await window.CourtyardEngine.engine({...params,canvas,onLight,onComputer,onLook,onDetail:restOnly?onDetail:null,beforeBuild:params.config.lite&&restOnly?awaitDeck:null})
  canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();onLost(e)})
  let pending=null,drawing=false
  async function draw(...args){
@@ -97,5 +99,5 @@ export async function connect({keys,masks,onResize,onLost,restOnly,onDetail,onLi
   }catch(error){onLost(error)}
   finally{drawing=false}
  }
- return {draw,sample:view.sample,size:pose=>view.resize(settings(),pose).then(onResize).catch(onLost),thread:'main',config:params.config}
+ return {draw,warm:view.warm,sample:view.sample,size:pose=>view.resize(settings(),pose).then(onResize).catch(onLost),thread:'main',config:params.config}
 }

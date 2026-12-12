@@ -33,6 +33,39 @@ let view,traveller,loading,at=0,target=false,frame=0,last=0,elapsed=0,mark,rect,
 const computer=get('computer'),profile=get('profile')
 const desk=JSON.parse(get('monitor').textContent)
 let focusDesk=location.hash==='#computer',progress=0,started=null,readyLens=null,missing=false,waitDesk
+let look,bindings
+const eyes=new Set()
+const station=()=>focusDesk?2:+narrow()
+const canTurn=()=>!!view&&target&&!traveling&&at===1&&progress===+focusDesk&&
+ !document.hidden&&!reduced.matches&&eyes.has(station())&&room.dataset.shot==='court'
+function enableLook(){
+ if(look&&canTurn()){
+  room.dataset.look=focusDesk?'desk':'court'
+  look.place()
+ }else delete room.dataset.look
+}
+function onLook(id,ok,error){
+ if(ok)eyes.add(id)
+ else if(__TEST__)console.warn('Room light',error)
+ if(id===station())enableLook()
+}
+function bind(){
+ if(bindings||reduced.matches||!capable)return
+ const source=get('turns')
+ const url=source.dataset.src?new URL(source.dataset.src,document.baseURI).href:
+   URL.createObjectURL(new Blob([source.textContent],{type:'text/javascript'}))
+ bindings=import(url).then(({lookControls})=>{
+  look=lookControls({room,computer,canTurn,focused:()=>focusDesk,reduced:()=>reduced.matches,
+   pause(){cancelAnimationFrame(frame);last=performance.now()},
+   render(){
+    if(!view||!target||traveling)return
+    const now=performance.now()
+    elapsed+=clamp((now-last)/80)*.08;last=now
+    view.draw(...here())
+   },resume:hold})
+  enableLook()
+ }).catch(error=>{bindings=null;if(__TEST__)console.warn('Controls',error)})
+}
 const onComputer=(phone,ok,reason)=>{
  if(narrow()!==phone)return
  readyLens=ok?phone:null;missing=!ok
@@ -54,11 +87,16 @@ function controls(){
  exit.textContent=label;exit.setAttribute('aria-label',label)
  computer.hidden=!target||traveling||!!progress||focusDesk
  computer.setAttribute('aria-expanded',String(focusDesk))
- if(!computer.hidden)locate()
+ if(!computer.hidden){
+  computer.setAttribute('aria-label','Open the computer')
+  locate()
+ }
+ enableLook()
  if(!focusDesk)profile.textContent=''
 }
 function here(){
- return [elapsed,0,progress?{monitor:smooth(progress),profileSeconds:reduced.matches?-1:Math.max(0,elapsed-(started??elapsed))}:null]
+ const angles=look?.pose()
+ return [elapsed,0,progress||angles?{look:angles,monitor:smooth(progress),profileSeconds:reduced.matches?-1:Math.max(0,elapsed-(started??elapsed))}:null]
 }
 function paper(){
  if(!target||!focusDesk)return
@@ -67,14 +105,14 @@ function paper(){
  const phone=narrow(),url=desk[+phone][7]
  const f=monitorCamera(1,phone,innerWidth/innerHeight)
  const source=monitorCamera(1,phone,phone?.57:1.8,true)
- const w=innerWidth*source.film*(phone?1.48:1.42)/f.film
+ const w=Math.max(innerHeight*source.ratio*1.04,innerWidth*source.film*(phone?1.48:1.42)/f.film)
  const h=w/source.ratio,y=innerHeight*.4695
- const size=innerWidth*.271/(.48*f.film)
+ const size=w*.271/(.48*source.film*(phone?1.48:1.42))
  bake.src=url.startsWith('./')?url:'data:image/webp;base64,'+url
  bake.style.cssText='width:'+w+'px;height:'+h+'px;left:50%;top:'+(y+.0305*h/(phone?1.48:1.42))+'px'
  profile.style.cssText='left:50%;top:'+y+'px;width:'+size+'px;height:'+(size*.75)+'px;font-size:'+size*.061+'px;padding:'+size*.074+'px'
  profile.textContent=profileText;shot('paper')
- progress=1
+ progress=1;started=elapsed-1
  controls()
 }
 function inspect(){
@@ -94,11 +132,16 @@ function inspect(){
  if(!view||readyLens!==narrow()){
   if(!focusDesk){progress=0;started=null;settle(true,false);return}
   computer.setAttribute('aria-busy','true')
-  waitDesk=setTimeout(paper,2200)
+  view?.warm()
+  waitDesk=setTimeout(paper,1800)
   return
  }
  computer.removeAttribute('aria-busy')
  cancelAnimationFrame(frame)
+ if(room.dataset.shot==='paper'){
+  view.draw(...here())
+  bake.removeAttribute('style');profile.removeAttribute('style')
+ }
  shot('court')
  if(document.hasFocus())exit.focus({preventScroll:true,focusVisible:false})
  const into=focusDesk
@@ -146,7 +189,7 @@ function center(){
 function hold(){
  cancelAnimationFrame(frame)
  last=performance.now()
- if(document.hidden||!view||at!==1||!target||reduced.matches)return
+ if(document.hidden||!view||at!==1||!target||reduced.matches||look?.active()||traveling)return
  const run=now=>{
   if(document.hidden||traveling||!target||!view)return
   if(!last||now-last>=31){
@@ -161,13 +204,13 @@ function shot(mode){
  if(room.dataset.shot!==mode)room.dataset.shot=mode
 }
 function expose(){
- if(focusDesk&&progress){inspect();return}
+ if(room.dataset.shot==='paper'&&focusDesk)return
  const settleDetail=traveller&&room.dataset.shot==='dolly'&&!reduced.matches
- view.draw(elapsed)
+ view.draw(...here())
  shot(settleDetail?'detail':'court')
 }
 room.addEventListener('transitionend',e=>{
- if(e.target.id==='court'&&room.dataset.shot==='detail')shot('court')
+ if(e.target.id==='court'&&room.dataset.shot==='detail'){shot('court');enableLook()}
 })
 function skyline(zoom,drift){
  const x=(innerWidth*.5-mark.x)+drift.x*innerWidth,y=(innerHeight*.5-mark.y)-drift.y*innerHeight
@@ -228,11 +271,12 @@ function settle(inside,focus=true){
  document.body.classList.remove('riding')
  if(inside){
   if(view){
+   view.warm()
    expose()
   }else if(traveller){center();paint(1)}
   else{shot('still');still()}
   controls()
-  if(focusDesk)inspect()
+  if(focusDesk||progress)inspect()
   else hold()
  }else if(view&&traveller)view.sample(elapsed)
  if(pendingDetail&&traveller)requestAnimationFrame(()=>{if(pendingDetail)prepareDetail(pendingDetail)})
@@ -243,6 +287,7 @@ function ride(){
  const destination=target
  if(reduced.matches||at===+target||(!traveller&&!pendingFlight&&(!view||view.config.restOnly))){settle(target);return}
  setTravel(true)
+ delete room.dataset.look
  center()
  scene.style.willChange='transform'
  computer.hidden=enter.hidden=exit.hidden=true
@@ -265,7 +310,7 @@ function ride(){
   const dt=Math.min(40,gap)
   elapsed+=dt*.001
   at=clamp(at+(destination?1:-1)*dt/duration)
-  if(!destination&&at<.285)window.inRoom=false
+  if(!destination&&at<.285&&window.inRoom){window.inRoom=false;window.dispatchEvent(new Event('journey'))}
   paint(at)
   if(!traveling)return
   if(at!==+target)frame=requestAnimationFrame(step)
@@ -283,6 +328,7 @@ function ride(){
 function unavailable(error){
  if(__TEST__)console.warn('Static courtyard',String(error).slice(0,360))
  view=null
+ look?.reset();eyes.clear();delete room.dataset.look
  missing=true;readyLens=null
  loading=null
  const previous=get('court')
@@ -347,18 +393,21 @@ function load(){
  if(!capable||reduced.matches||options?.has('cold'))return
  if(!loading)loading=(async()=>{
   const start=performance.now()
-  view=await connect({keys,desk,onComputer,masks:route.map(entry=>entry[3]),onDetail:prepareDetail,onLight:useLight,onResize:()=>{if(!traveling&&target&&room.dataset.shot!=='paper')view?.draw(...here())},onLost:unavailable,restOnly:!!traveller||pendingFlight||settings().lite})
+  view=await connect({keys,desk,onComputer,onLook,masks:route.map(entry=>entry[3]),onDetail:prepareDetail,onLight:useLight,onResize:()=>{if(!traveling&&target&&room.dataset.shot!=='paper'){view?.draw(...here());controls()}},onLost:unavailable,restOnly:!!traveller||pendingFlight||settings().lite})
   if(view.config.width!==innerWidth||view.config.height!==innerHeight)view.size()
+  if(target)view.warm()
   room.dataset.thread=view.thread
   room.dataset.renderer='webgl'
   if(measure&&!traveling&&at===0)report.textContent=readyTime+' · '+view.thread+' '+Math.round(performance.now()-start)+' ms'
-  if(!traveling&&target&&at===1){if(room.dataset.shot!=='paper')expose();if(focusDesk)inspect();else hold()}
+  if(!traveling&&target&&at===1){if(room.dataset.shot!=='paper')expose();if(focusDesk||progress)inspect();else hold()}
   else if(study!==null&&!traveller){center();paint(at)}
  })().catch(unavailable)
  return loading
 }
 function go(entering,immediate=false){
  target=entering
+ if(entering){bind();view?.warm()}
+ else{look?.reset();delete room.dataset.look}
  enter.setAttribute('aria-expanded',String(entering))
  room.setAttribute('aria-hidden',String(!entering))
  document.querySelector('main').inert=entering
@@ -380,11 +429,13 @@ function back(){
  else if(history.state?.fromDesk)history.back()
  else navigate('#about',true)
 }
-computer.onclick=()=>navigate('#computer')
+computer.onclick=()=>focusDesk?look?.center():navigate('#computer')
 enter.onclick=()=>navigate('#about')
 exit.onclick=back
 addEventListener('keydown',e=>{if(e.key==='Escape'&&target){e.preventDefault();back()}})
 function historyChanged(){
+ if(look?.off()){look.center(historyChanged);return}
+ look?.reset()
  const next=location.hash==='#about'||location.hash==='#computer'
  const before=focusDesk
  focusDesk=location.hash==='#computer'
@@ -396,7 +447,7 @@ function historyChanged(){
 addEventListener('popstate',historyChanged)
 addEventListener('hashchange',historyChanged)
 document.addEventListener('visibilitychange',()=>{
- if(document.hidden){cancelAnimationFrame(frame);return}
+ if(document.hidden){cancelAnimationFrame(frame);look?.interrupt();return}
  if(traveling)ride()
  else if(at===1&&target)settle(true,false)
 })
@@ -407,6 +458,7 @@ addEventListener('pageshow',event=>{
  }
 })
 reduced.addEventListener('change',()=>{
+ look?.reset();delete room.dataset.look
  if(traveling)settle(target)
  else if(focusDesk)inspect()
  else hold()
@@ -415,15 +467,27 @@ reduced.addEventListener('change',()=>{
 let resizing=0,settleSize=0
 async function resize(){
  if(!initialized)return
+ look?.interrupt()
+ const change=traveller&&traveller.isPhone()!==narrow()
+ if(change){
+  eyes.delete(1-Number(narrow()))
+  delete room.dataset.computer
+  delete room.dataset.illumination
+  delete room.dataset.lighting
+  readyLens=null
+  delete room.dataset.look
+ }
  if(traveller){
   try{await traveller.size(settings())}
   catch{traveller=null;if(traveling)settle(target,false)}
  }
+ if(change&&traveller)lightDetail()
+ if(view)view.size(here())
  if(traveling){center();return}
  if(study!==null&&at<1){center();paint(at)}
  else if(at===1&&!view)settle(true,false)
  if(target&&at===1){
-  if(!focusDesk)locate()
+  if(!focusDesk)controls()
   else if(room.dataset.shot==='paper')paper()
   else if(readyLens!==narrow()){
    cancelAnimationFrame(frame)
@@ -432,7 +496,7 @@ async function resize(){
    if(progress)paper()
   }
  }
- if(view)view.size(here())
+ if(canTurn()){enableLook();hold()}
 }
 addEventListener('resize',()=>{
  cancelAnimationFrame(resizing)
@@ -443,7 +507,7 @@ addEventListener('resize',()=>{
    traveller?.fit(innerWidth,innerHeight)
    center()
   }
-  if(wideChange){resize();lightDetail()}
+  if(wideChange)resize()
   else settleSize=setTimeout(resize,130)
  })
 })

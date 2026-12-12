@@ -1,3 +1,4 @@
+import {lookMesh} from './look_masks.js'
 import {readGeometry} from './geometry.js'
 import {monitorMesh} from './monitor_masks.js'
 import {precisionMesh} from './precision_masks.js'
@@ -5,11 +6,16 @@ import {createCourtyard} from './courtyard'
 import {frameFit} from './rail'
 
 const onWorker=typeof document==='undefined'
+async function compressed(url){
+ if(typeof createImageBitmap!=='function')return url
+ const response=await fetch(url,{priority:'low'})
+ if(!response.ok)throw Error('Unable to load lighting')
+ return response.blob()
+}
 const decode=async data=>{
  if(typeof createImageBitmap==='function'){
-  const response=await fetch(data,{priority:'low'})
-  if(!response.ok)throw new Error('Unable to load lighting')
-  return await createImageBitmap(await response.blob(),{premultiplyAlpha:'none',colorSpaceConversion:'none'})
+  const bytes=typeof data==='string'?await compressed(data):data
+  return createImageBitmap(bytes,{premultiplyAlpha:'none',colorSpaceConversion:'none'})
  }
  const image=new Image()
  image.src=data
@@ -22,7 +28,7 @@ async function model(data){
  if(!response.ok)throw new Error('Unable to load geometry')
  return new Uint8Array(await response.arrayBuffer())
 }
-export async function engine({canvas,config,keys,city,geometry,peaks,beforeBuild,onDetail,onLight,maskSources,monitors,onComputer}){
+export async function engine({canvas,config,keys,city,geometry,peaks,beforeBuild,onDetail,onLight,maskSources,monitors,onComputer,looks,onLook}){
  const pictures=[],pending=[]
  const narrow=options=>+frameFit(options.width,options.height).phone
  function photographs(id){
@@ -46,36 +52,78 @@ export async function engine({canvas,config,keys,city,geometry,peaks,beforeBuild
  if(beforeBuild)await beforeBuild()
  const view=await createCourtyard(canvas,geo,pictures,source,config,peaks)
  let current=config
- let generation=0,deskId=-1
+ const gl=view.renderer.getContext()
+ const attributes=geo.attributes
+ const positions=attributes.position.array,indices=geo.index.array,kind=attributes.kind.array
+ let generation=0,deskId=-1,requested=false
+ const eyes=[]
+ const describe=e=>String(e?.message??e).slice(0,220)
+ const small=config.lite||view.renderer.capabilities.maxTextureSize<6144
+ async function look(id){
+  if(!looks||!onLook||eyes[id])return
+  const token=eyes[id]={}
+  const valid=()=>eyes[id]===token&&(id===2||narrow(current)===id)
+  let bitmap
+  try{
+   const parts=looks[id]
+   const [data,file]=await Promise.all([
+    model(parts[2]).then(bytes=>lookMesh(positions,indices,kind,id,bytes)),
+    compressed(parts[+small])
+   ])
+   if(!valid())return
+   bitmap=await decode(file)
+   if(!valid()||!view.prepareLook(id,data,bitmap))return
+   if(id!==2)eyes[1-id]=null
+   bitmap.close?.();bitmap=null
+   await presented()
+   if(valid())onLook(id,true)
+  }catch(error){
+   if(valid()){
+    eyes[id]=null
+    onLook(id,false,describe(error))
+   }
+  }finally{bitmap?.close?.()}
+ }
  async function warm(){
+  requested=true
   const lens=narrow(current)
-  if(!monitors||!onComputer||deskId===lens)return
+  if(!pictures[lens]||!monitors||!onComputer)return
+  look(lens)
+  if(deskId===lens)return
   const version=++generation
   deskId=lens
   const parts=monitors[lens]
   const active=()=>version===generation&&narrow(current)===lens
-  let inputs=[]
+  let batch
   try{
-   const [data,maps]=await Promise.all([
-    model(parts[8]).then(bytes=>monitorMesh(geo.attributes.position.array,geo.index.array,
-      geo.attributes.kind.array,geo.attributes.normal.array,!!lens,bytes)),
-    Promise.all(parts.slice(0,8).map(async page=>{
-     const map=await decode(page)
-     if(!active()){map.close?.();return null}
-     inputs.push(map);return map
-    }))
+   // Download concurrently, but never retain multiple decoded desk images.
+   const [data,files]=await Promise.all([
+    model(parts[8]).then(bytes=>monitorMesh(positions,indices,kind,attributes.normal.array,!!lens,bytes)),
+    Promise.all(parts.slice(0,8).map(compressed))
    ])
-   if(!active()||!view.prepareMonitor(data,maps,!!lens))return
+   if(!active())return
+   batch=view.beginMonitor(data,!!lens)
+   for(let i=0;i<files.length;i++){
+    const bitmap=await decode(files[i])
+    try{
+     if(!active())return
+     batch.add(i,bitmap)
+    }finally{bitmap.close?.()}
+    // Leave room for interactive frames on browsers without worker WebGL.
+    if(!onWorker)await new Promise(requestAnimationFrame)
+   }
+   if(!active()||!batch.finish())return
    await presented()
-   if(active())onComputer(!!lens,true)
+   if(active()){
+    onComputer(!!lens,true)
+    look(2)
+   }
   }catch(error){
    if(active()){
     deskId=-1
-    onComputer(!!lens,false,String(error?.message??error).slice(0,220))
+    onComputer(!!lens,false,describe(error))
    }
-  }finally{
-   for(const bitmap of inputs)bitmap.close?.()
-  }
+  }finally{batch?.cancel()}
  }
  // Capture in the rendering task. Only a fully drawn frame may be used as
  // a projector, before the compositor recycles the drawing buffer.
@@ -86,17 +134,20 @@ export async function engine({canvas,config,keys,city,geometry,peaks,beforeBuild
  }
  sample()
  async function resize(next,pose){
-  if(onDetail&&narrow(next)!==narrow(current))detail(geo,next)
+  if(narrow(next)!==narrow(current)){
+   if(onDetail)detail(geo,next)
+   generation++;deskId=-1
+   eyes[1-narrow(next)]=null
+  }
   current=next
   if(!pictures[narrow(next)])await photographs(narrow(next))
   if(current===next){
    view.size(next)
-   if(pose&&pose[2]?.monitor>0)view.draw(...pose)
+   if(pose&&(pose[2]?.monitor>0||pose[2]?.look))view.draw(...pose)
    else sample(0)
-   warm()
+   if(requested)warm()
   }
  }
- const gl=view.renderer.getContext()
  // A submitted frame can still be several GPU frames away from display.
  // Keep exactly one submission in flight and never block the browser.
  function presented(){
@@ -114,7 +165,6 @@ export async function engine({canvas,config,keys,city,geometry,peaks,beforeBuild
   })
  }
  await presented()
- warm()
  return {resize,draw:view.draw,presented,sample,warm}
 }
 if(onWorker){
@@ -129,6 +179,7 @@ if(onWorker){
     })
     if(data.config.restOnly)data.onDetail=mesh=>self.postMessage({type:'detail',mesh},[mesh.positions.buffer,mesh.indices.buffer])
     data.onComputer=(phone,ok,error)=>self.postMessage({type:'computer',phone,ok,error})
+    data.onLook=(id,ok,error)=>self.postMessage({type:'look',id,ok,error})
     data.onLight=img=>self.postMessage({type:'light',img},[img])
     view=await engine(data)
     self.postMessage({type:'ready'})
@@ -138,6 +189,8 @@ if(onWorker){
    }else if(data.action==='size'){
     await view.resize(data.config,data.pose)
     self.postMessage({type:'sized'})
+   }else if(data.action==='warm'){
+    view.warm()
    }else if(data.action==='sample'){
     view.sample(data.seconds)
    }else if(data.action==='frame'){
