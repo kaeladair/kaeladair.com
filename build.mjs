@@ -1,24 +1,50 @@
 import {build} from 'esbuild'
 import {mkdir,readFile,writeFile} from 'node:fs/promises'
 import {createHash} from 'node:crypto'
-import {readCompact} from './src/compact.js'
+import {readCompact,geometryFromCompact} from './src/compact.js'
+import {BufferGeometry,BufferAttribute} from 'three'
+import {config,restBits,labels} from './src/railData.js'
+import {fixedBuild} from './src/fixedBuild.js'
 
 const project=new URL('./',import.meta.url)
 const read=(path,encoding)=>readFile(new URL(path,project),encoding)
 const output=(path,contents)=>writeFile(new URL('public/'+path,project),contents)
 await mkdir(new URL('public/assets/',project),{recursive:true})
 
+// The browser never needs shader comments or indentation. Only compact
+// the literal GLSL in these modules. Leave #version on its own line.
+const glsl={name:'compact-shaders',setup(b){
+ b.onLoad({filter:/\/(?:aviation|night|district|cityGlass|dollyShaders|precision)\.js$/},async({path})=>{
+  const file=await readFile(path,'utf8')
+  const contents=file.replace(/\x60([^\x60]*)\x60/g,(_,shader)=>{
+   const clean=shader.replace(/\/\/[^\n]*/g,'').replace(/\s+/g,' ')
+     .replace(/\s*([{}()[\],;=*\/])\s*/g,'$1')
+     .replace('#version 300 es ','#version 300 es\n')
+   return '\x60'+clean+'\x60'
+  })
+  return {contents}
+ })
+}}
+
 const assembly=await build({
+ plugins:[glsl],
  entryPoints:['src/app.js'],bundle:true,write:false,minify:true,
  define:{__TEST__:'false'},target:'es2020',legalComments:'inline',
  banner:{js:'/*! Three.js. See three-LICENSE.txt for the MIT license. */'}
 })
+const mesh=await read('assets/court.mesh.gz')
+const data=await readCompact(mesh)
+const bounds=geometryFromCompact(data,{BufferGeometry,BufferAttribute})
+bounds.computeBoundingSphere()
+const sphere=bounds.boundingSphere
+const urls=new Map()
+const table=await asset('rail.json',Buffer.from(JSON.stringify({config,restBits,labels})))
 const worker=await build({
+ define:{__COURT_BOUND__:JSON.stringify([...sphere.center.toArray(),sphere.radius]),__RAIL_TABLE__:JSON.stringify(urls.get(table))},
  entryPoints:['src/engine.js'],bundle:true,write:false,minify:true,
  target:'es2020',globalName:'CourtyardEngine',legalComments:'inline',
  banner:{js:'/*! Three.js. See three-LICENSE.txt for the MIT license. */'}
 })
-const urls=new Map()
 async function asset(name,data){
  const bytes=data??await read('assets/'+name)
  if(!bytes.length)throw new Error('Missing data in '+name)
@@ -31,8 +57,16 @@ async function asset(name,data){
 }
 
 let page=await read('src/index.html','utf8')
-const mesh=await read('assets/court.mesh.gz')
-const data=await readCompact(mesh)
+if(config.n*3!==data.indices.length||config.nv*3!==data.positions.length||
+   config.sha!==createHash('sha256').update(mesh).digest('hex'))throw Error('Unmatched courtyard geometry')
+const bytesPair=ending=>Promise.all(['w','n'].map(k=>read('assets/'+k+ending)))
+const fixed=await fixedBuild(data,config,restBits,await bytesPair('.visibility.gz'),await bytesPair('.desk.gz'))
+const subset=await Promise.all([
+ asset('court.fixed.gz',fixed.mesh),
+ ...fixed.precision.map((m,i)=>asset('wn'[i]+'.near.gz',m)),
+ ...fixed.desk.map((m,i)=>asset('wn'[i]+'.screen.gz',m))
+])
+page=page.replace('id="geometry"',`id="geometry" data-fixed='${JSON.stringify(subset)}'`)
 const points=data.positions.length/3,indices=data.indices.length,parts=data.parts
 if(!points||!indices||!parts||indices%3)throw new Error('Geometry failed validation')
 const rail=['0','0_22','0_62','1','1_45','2_9','5','8','12','17','23','32','45','65','97','146','224','340']

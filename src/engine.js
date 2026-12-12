@@ -5,11 +5,16 @@ import {createCourtyard} from './courtyard'
 import {frameFit} from './rail'
 
 const onWorker=typeof document==='undefined'
+async function compressed(url){
+ if(typeof createImageBitmap!=='function')return url
+ const response=await fetch(url,{priority:'low'})
+ if(!response.ok)throw Error('Unable to load lighting')
+ return response.blob()
+}
 const decode=async data=>{
  if(typeof createImageBitmap==='function'){
-  const response=await fetch(data,{priority:'low'})
-  if(!response.ok)throw new Error('Unable to load lighting')
-  return await createImageBitmap(await response.blob(),{premultiplyAlpha:'none',colorSpaceConversion:'none'})
+  const bytes=typeof data==='string'?await compressed(data):data
+  return createImageBitmap(bytes,{premultiplyAlpha:'none',colorSpaceConversion:'none'})
  }
  const image=new Image()
  image.src=data
@@ -23,12 +28,23 @@ async function model(data){
  return new Uint8Array(await response.arrayBuffer())
 }
 export async function engine({canvas,config,keys,city,geometry,peaks,beforeBuild,onDetail,onLight,maskSources,monitors,onComputer}){
- const pictures=[],pending=[]
+ const pictures=[]
+ let current=config,pending,deck=[],generation=0,lensVersion=0,resizeVersion=0
  const narrow=options=>+frameFit(options.width,options.height).phone
+ async function photo(path){
+  const batch=deck,img=await decode(path)
+  // A sibling request may have failed while this one was decoding.
+  if(batch===deck)batch.push(img)
+  else img.close?.()
+  return img
+ }
  function photographs(id){
   const sources=id!==2&&config.restOnly?keys[id].slice(0,1):keys[id]
-  if(!pending[id])pending[id]=Promise.all(sources.map(decode)).then(set=>pictures[id]=set)
-  return pending[id]
+  return Promise.all(sources.map(photo))
+ }
+ function release(){
+  for(const image of deck)image.close?.()
+  deck=[]
  }
  const geometryRequest=model(geometry).then(readGeometry)
  const received=[]
@@ -37,66 +53,113 @@ export async function engine({canvas,config,keys,city,geometry,peaks,beforeBuild
  }
  if(onDetail)coverage(narrow(config)).catch(()=>{})
  function detail(geo,settings){
-  const phone=!!narrow(settings)
-  coverage(phone).then(bytes=>precisionMesh(geo.attributes.position.array,geo.index.array,phone,bytes))
-    .then(data=>onDetail?.({...data,phone})).catch(()=>{})
+  const phone=!!narrow(settings),id=lensVersion
+  const active=()=>id===lensVersion
+  coverage(phone).then(bytes=>active()&&precisionMesh(geo.attributes.position.array,geo.index.array,phone,bytes))
+    .then(data=>{if(data&&active())onDetail?.({...data,phone})}).catch(()=>{})
  }
  if(onDetail)geometryRequest.then(geo=>detail(geo,config)).catch(()=>{})
- const [geo,source]=await Promise.all([geometryRequest,config.restOnly?null:decode(city),photographs(narrow(config)),photographs(2)])
- if(beforeBuild)await beforeBuild()
- const view=await createCourtyard(canvas,geo,pictures,source,config,peaks)
- let current=config
- let generation=0,deskId=-1
+ const first=narrow(config)
+ let view,geo
+ try{
+  const [model,source,base,pane]=await Promise.all([geometryRequest,config.restOnly?null:photo(city),photographs(first),photographs(2)])
+  geo=model
+  pictures[first]=base;pictures[2]=pane
+  if(beforeBuild)await beforeBuild()
+  view=await createCourtyard(canvas,geo,pictures,source,config,peaks)
+ }finally{
+  // initTexture and the first water reflection have submitted their pixels.
+  // A truthy empty array marks the resident lens, whose GPU textures are
+  // owned by projectors(). Source URLs remain intact for a fresh context.
+  release();pictures[first]=[];pictures[2]=null
+ }
+ const gl=view.renderer.getContext()
+ const attributes=geo.attributes
+ const positions=attributes.position.array,indices=geo.index.array,kind=attributes.kind.array
+ let deskId=-1,requested=false,hot=-1
+ const describe=e=>String(e?.message??e).slice(0,220)
  async function warm(){
+  requested=true
   const lens=narrow(current)
-  if(!monitors||!onComputer||deskId===lens)return
+  if(!pictures[lens]||!monitors||!onComputer)return
+  if(deskId===lens)return
   const version=++generation
   deskId=lens
   const parts=monitors[lens]
   const active=()=>version===generation&&narrow(current)===lens
-  let inputs=[]
+  let batch
   try{
-   const [data,maps]=await Promise.all([
-    model(parts[8]).then(bytes=>monitorMesh(geo.attributes.position.array,geo.index.array,
-      geo.attributes.kind.array,geo.attributes.normal.array,!!lens,bytes)),
-    Promise.all(parts.slice(0,8).map(async page=>{
-     const map=await decode(page)
-     if(!active()){map.close?.();return null}
-     inputs.push(map);return map
-    }))
+   // Download concurrently, but never retain multiple decoded desk images.
+   const [data,files]=await Promise.all([
+    model(parts[8]).then(bytes=>monitorMesh(positions,indices,kind,attributes.normal.array,!!lens,bytes)),
+    Promise.all(parts.slice(0,8).map(compressed))
    ])
-   if(!active()||!view.prepareMonitor(data,maps,!!lens))return
+   if(!active())return
+   batch=view.beginMonitor(data,!!lens)
+   for(let i=0;i<files.length;i++){
+    const bitmap=await decode(files[i])
+    try{
+     if(!active())return
+     batch.add(i,bitmap)
+    }finally{bitmap.close?.()}
+    // Leave room for interactive frames on browsers without worker WebGL.
+    if(!onWorker)await new Promise(requestAnimationFrame)
+   }
+   if(!active()||!batch.finish())return
    await presented()
-   if(active())onComputer(!!lens,true)
+   if(active()){
+    hot=lens
+    onComputer(!!lens,true)
+   }
   }catch(error){
    if(active()){
     deskId=-1
-    onComputer(!!lens,false,String(error?.message??error).slice(0,220))
+    onComputer(!!lens,false,describe(error))
    }
-  }finally{
-   for(const bitmap of inputs)bitmap.close?.()
-  }
+  }finally{batch?.cancel()}
  }
  // Capture in the rendering task. Only a fully drawn frame may be used as
  // a projector, before the compositor recycles the drawing buffer.
  function sample(seconds){
   if(!onLight||!config.restOnly||!globalThis.createImageBitmap)return
   if(seconds!==undefined)view.draw(seconds)
-  createImageBitmap(canvas).then(img=>onLight(img)).catch(()=>{})
+  const id=resizeVersion
+  createImageBitmap(canvas).then(img=>id===resizeVersion?onLight(img):img.close()).catch(()=>{})
  }
  sample()
+ // There are only two lenses. Until the other one is decoded, the original
+ // stays resident. Commit the most recent crop atomically, or release an
+ // obsolete decode without ever touching the displayed projector.
+ async function switchLens(id){
+  try{
+   const set=await photographs(id)
+   if(narrow(current)!==id)return
+   pictures[id]=set
+   view.size(current)
+   pictures[id]=[]
+   pictures[1-id]=null
+   deskId=hot=-1
+  }catch(error){pictures[id]=null;if(narrow(current)===id)throw error}
+  finally{pending=null;release()}
+ }
  async function resize(next,pose){
-  if(onDetail&&narrow(next)!==narrow(current))detail(geo,next)
+  const id=narrow(next),version=++resizeVersion
+  if(id!==narrow(current)){
+   lensVersion++;generation++;deskId=hot
+   if(onDetail)detail(geo,next)
+  }
   current=next
-  if(!pictures[narrow(next)])await photographs(narrow(next))
-  if(current===next){
-   view.size(next)
+  if(pictures[id])view.size(next)
+  else await (pending??=switchLens(id))
+  if(version===resizeVersion){
    if(pose&&pose[2]?.monitor>0)view.draw(...pose)
    else sample(0)
-   warm()
+   if(requested){
+    if(hot===id)onComputer(!!id,true)
+    warm()
+   }
   }
  }
- const gl=view.renderer.getContext()
  // A submitted frame can still be several GPU frames away from display.
  // Keep exactly one submission in flight and never block the browser.
  function presented(){
@@ -114,7 +177,6 @@ export async function engine({canvas,config,keys,city,geometry,peaks,beforeBuild
   })
  }
  await presented()
- warm()
  return {resize,draw:view.draw,presented,sample,warm}
 }
 if(onWorker){
@@ -138,6 +200,8 @@ if(onWorker){
    }else if(data.action==='size'){
     await view.resize(data.config,data.pose)
     self.postMessage({type:'sized'})
+   }else if(data.action==='warm'){
+    view.warm()
    }else if(data.action==='sample'){
     view.sample(data.seconds)
    }else if(data.action==='frame'){

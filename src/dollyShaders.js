@@ -36,16 +36,19 @@ void main(){
  vec2 edge=min(uv,1.-uv);
  float stretch=fwidth(z0)/max(z0,.04);
  vec2 dx=dFdx(pos),dy=dFdy(pos);
- float folded=1.-step(.0,dx.x*dy.y-dx.y*dy.x);
+ float det=dx.x*dy.y-dx.y*dy.x;
+ float folded=1.-step(.0,det);
  float ok=1.-influence*max(folded,smoothstep(.018,.21,stretch));
  // Recover depth change in the source image at disocclusions, where
  // the projected motion can disguise the true slope of an edge.
- float det=dx.x*dy.y-dx.y*dy.x;
- float invZ=1./max(.035,z0);
- vec2 dq=vec2(dFdx(invZ),dFdy(invZ));
- vec2 jump=abs(vec2(dq.x*dy.y-dq.y*dx.y,dq.y*dx.x-dq.x*dy.x));
- jump*=z0/(max(1e-12,abs(det))*(grid-1.));
- float badEdge=step(150.,grid.x)*smoothstep(.045,.135,max(jump.x,jump.y));
+ float badEdge=0.;
+ if(grid.x>=150.){
+  float invZ=1./max(.035,z0);
+  vec2 dq=vec2(dFdx(invZ),dFdy(invZ));
+  vec2 jump=abs(vec2(dq.x*dy.y-dq.y*dx.y,dq.y*dx.x-dq.x*dy.x));
+  jump*=z0/(max(1e-12,abs(det))*(grid-1.));
+  badEdge=smoothstep(.045,.135,max(jump.x,jump.y));
+ }
  float confidence=max(.004,(.015+.985*ok)*(1.-.97*influence*badEdge));
  float margin=smoothstep(0.,.026,min(edge.x,edge.y));
  vec4 capture=texture(sheet,tile);
@@ -89,11 +92,34 @@ uniform vec3 eye;
 out vec4 pixel;
 ${district}
 float rnd(vec2 q){return fract(52.982*fract(dot(q,vec2(.06711056,.00583715))));}
-vec3 corridor(vec2 st){
- vec4 a=texture(firstKey,st),b=texture(nextKey,st);
+vec3 directionalLights(vec3 v,vec3 ground){
+ // Low pools of light between main avenues. Project a ground hit first to
+ // keep every lamp stationary as the camera climbs above it.
+ vec2 world=eye.xy+v.xy*((4.-eye.z)/min(-.0008,v.z));
+ vec2 block=world/vec2(6.7,8.2);
+ vec2 r=fract(block)-.5;
+ vec2 b=floor(block);
+ float sel=districtHash(b+85.17);
+ float angle=districtHash(b.yx+.6);
+ r+=.82*vec2(districtHash(b+.731)-.5,angle-.5);
+ float dist=length(world);
+ float footprint=clamp(length(fwidth(block)),.036,.6);
+ float radiance=smoothstep(.64,.991,sel)*exp(-dot(r,r)/(.0033+footprint*.012));
+ vec3 tint=mix(vec3(.93,.715,.499),vec3(.576,.764,.891),smoothstep(.5,.69,angle));
+ float air=(1.-smoothstep(650.,2050.,dist))*(1.-smoothstep(-.055,-.018,v.z));
+ return ground+tint*radiance*air*.78;
+}
+vec3 pairedLight(vec2 st,out float weight){
+ vec4 a=textureLod(firstKey,st,0.),b=textureLod(nextKey,st,0.);
  float left=a.a*(1.-between),right=b.a*between;
- float weight=left+right;
- vec3 color=sqrt((a.rgb*a.rgb*left+b.rgb*b.rgb*right)/max(.00001,weight));
+ weight=left+right;
+ if(weight<.002&&d<=66.)return vec3(.02,.03,.045);
+ return sqrt((a.rgb*a.rgb*left+b.rgb*b.rgb*right)/max(.00001,weight));
+}
+vec3 corridor(vec2 st){
+ float weight=0.;
+ vec3 color=vec3(0.);
+ if(d<673.)color=pairedLight(st,weight);
  if(d>66.){
   vec3 dir=normalize((rayFrame*vec4(st*2.-1.,1.,0.)).xyz);
   float horizon=1.-smoothstep(-.092,-.012,dir.z);
@@ -111,8 +137,6 @@ vec3 corridor(vec2 st){
   float actualSky=fill*(1.-horizon);
   coverage=mix(coverage,color,actualSky);
   color=mix(color,coverage,smoothstep(67.,123.,d));
- }else if(weight<.002){
-  color=vec3(.02,.03,.045);
  }
  if(aperture>.00001){
   vec3 ray=(rayFrame*vec4(st*2.-1.,1.,0.)).xyz;
@@ -134,41 +158,27 @@ vec3 corridor(vec2 st){
 void main(){
  vec2 q=xy-.5;
  float grain=rnd(gl_FragCoord.xy);
- vec2 slope=(q-drift)*exposure*(1.-smoothstep(44.,66.,d));
- vec3 c=corridor(xy);
- // Integrate a short radial exposure using the actual direction of travel.
- // Never blur the settled frame or sample the city shader repeatedly.
- if(exposure>.001&&d<66.){
-  vec3 sum=c*c;
-  for(int j=0;j<4;j++){
-   vec2 p=xy+slope*((float(j)+grain)*.25-.5);
-   vec3 side=corridor(p);
-   sum+=side*side;
+ vec4 detail=vec4(0.);
+ if(exactAmount>0.)detail=texture(exactKey,xy);
+ float coverage=detail.a*exactAmount;
+ vec3 c=detail.rgb;
+ // An opaque full-resolution fragment completely replaces the radial
+ // exposure. Still integrate all five samples at holes and soft edges.
+ if(coverage<1.){
+  c=corridor(xy);
+  if(exposure>.001&&d<66.){
+   vec2 slope=(q-drift)*exposure*(1.-smoothstep(44.,66.,d));
+   vec3 sum=c*c;
+   for(int j=0;j<4;j++){
+    vec2 p=xy+slope*((float(j)+grain)*.25-.5);
+    float weight;
+    vec3 side=pairedLight(p,weight);
+    sum+=side*side;
+   }
+   c=sqrt(sum*.2);
   }
-  c=sqrt(sum*.2);
- }
- if(exactAmount>.0){
-  vec4 detail=texture(exactKey,xy);
-  c=mix(c,detail.rgb,detail.a*exactAmount);
+  c=mix(c,detail.rgb,coverage);
  }
  c*=mix(vec3(.994,1.003,1.034)*(1.028-.35*dot(q,q)),vec3(1.),smoothstep(20.,400.,d));
  pixel=vec4(max(vec3(.003,.005,.008),c+(grain-.5)*.011),1.);
-}`.replace('vec3 corridor',`
-vec3 directionalLights(vec3 v,vec3 ground){
- // Low pools of light between main avenues. Project a ground hit first to
- // keep every lamp stationary as the camera climbs above it.
- vec2 world=eye.xy+v.xy*((4.-eye.z)/min(-.0008,v.z));
- vec2 block=world/vec2(6.7,8.2);
- vec2 r=fract(block)-.5;
- vec2 b=floor(block);
- float sel=districtHash(b+85.17);
- float angle=districtHash(b.yx+.6);
- r+=.82*vec2(districtHash(b+.731)-.5,angle-.5);
- float dist=length(world);
- float footprint=clamp(length(fwidth(block)),.036,.6);
- float radiance=smoothstep(.64,.991,sel)*exp(-dot(r,r)/(.0033+footprint*.012));
- vec3 tint=mix(vec3(.93,.715,.499),vec3(.576,.764,.891),smoothstep(.5,.69,angle));
- float air=(1.-smoothstep(650.,2050.,dist))*(1.-smoothstep(-.055,-.018,v.z));
- return ground+tint*radiance*air*.78;
-}
-vec3 corridor`)
+}`

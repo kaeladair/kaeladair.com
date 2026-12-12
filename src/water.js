@@ -4,7 +4,7 @@ import {region} from './geometry.js'
 // The incident radiance comes from a Cycles capture just above the pool.
 // Draw the architecture again from the reflected camera. This keeps occlusion
 // and parallax at the coping, palms, handrail and steps as the camera drops.
-export function reflection(renderer,geo,light,lite=false){
+export function reflection(renderer,geo,light,lite=false,stationary=null){
  const fp=renderer.extensions.has('EXT_color_buffer_float')||renderer.extensions.has('EXT_color_buffer_half_float')
  const target=new WebGLRenderTarget(lite?896:1536,lite?688:1024,{type:fp?HalfFloatType:UnsignedByteType,generateMipmaps:true,minFilter:LinearMipmapLinearFilter})
  const camera=new PerspectiveCamera(),forward=new Vector3(),matrix=new Matrix4()
@@ -31,22 +31,36 @@ export function reflection(renderer,geo,light,lite=false){
    if(abs(k-6.)<.25)c=.94*light+.33*vec3(.16,.24,.37);
    gl_FragColor=vec4(c,1.);
   }`})
- const model=new Mesh(region(geo,[-33,-18,-.18],[12,23,31],true),mat)
+ let moving
+ const full=()=>moving??(moving=region(geo,[-33,-18,-.18],[12,23,31],true))
+ const model=new Mesh(stationary||full(),mat)
  model.frustumCulled=false
  scene.add(model)
- let previous
- function update(main,d){
-  if(d>24.2 || (d===0&&previous===0&&main.aspect===camera.aspect))return
-  previous=d
+ let previous,zoom,rise
+ const prior=new Vector3()
+ function update(main,d,monitor=false){
+  if(d>24.2)return
+  main.getWorldDirection(forward)
+  const projection=main.projectionMatrix.elements
+  // The mirror has optical overscan. Reuse it for small changes of view.
+  // Rays sample the previous projection matrix, never the new lens.
+  if(d===0&&previous===0&&main.aspect===camera.aspect&&zoom===projection[0]&&
+     Math.abs(projection[9]-rise)<.11&&prior.dot(forward)>.9976&&
+     Math.abs(main.position.x-camera.position.x)<.001)return
+  previous=d;prior.copy(forward);zoom=projection[0];rise=projection[9]
   camera.position.copy(main.position);camera.position.z=-.356-main.position.z
   camera.aspect=main.aspect
-  main.getWorldDirection(forward);forward.z*=-1
+  forward.z*=-1
   camera.up.set(0,0,1)
   camera.lookAt(forward.add(camera.position))
   camera.updateMatrixWorld(true)
   camera.projectionMatrix.copy(main.projectionMatrix)
   const m=camera.projectionMatrix.elements
   m[0]/=1.25;m[5]/=1.29;m[9]/=-1.29
+  // The offline proof uses the deck as an occluder. Keep every near-plane
+  // corner below it. Any other eye, or extreme projection, uses full geometry.
+  const reach=main.near*Math.hypot(1,(1+Math.abs(m[8]))/m[0],(1+Math.abs(m[9]))/m[5])
+  model.geometry=stationary&&(d===0||monitor&&d<.125)&&reach<1?stationary:full()
   matrix.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse)
   renderer.setRenderTarget(target)
   renderer.setClearColor(0x0c1424)

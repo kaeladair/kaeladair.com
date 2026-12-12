@@ -4,7 +4,10 @@
     <script>
     document.documentElement.classList.add('assembling')
     // Keep the static site available even if a script or request is blocked.
-    setTimeout(()=>document.documentElement.classList.remove('assembling'),5000)
+    const overlookSafety=setTimeout(()=>{
+     document.documentElement.classList.remove('assembling')
+     window.dispatchEvent(new Event('overlookready'))
+    },5000)
     </script>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -142,6 +145,7 @@ h1 {font-size:1.4248em; line-height:1; letter-spacing:-.039em}
 @media(max-width:600px){main {gap:1.1em}}
 body { background:#050910; user-select:none; -webkit-user-select:none; -webkit-touch-callout:none; touch-action:pinch-zoom }
 .hum{animation:pulse var(--period) ease-in-out infinite alternate;animation-delay:var(--phase)}
+body.entered:not(.riding) .hum{animation-play-state:paused}
 @keyframes pulse{0%{opacity:.16}28%{opacity:.71}47%{opacity:.38}81%{opacity:.95}100%{opacity:.52}}
 html,body{overflow:hidden;background:#020304}
 main{padding-bottom:48dvh}
@@ -227,44 +231,187 @@ main h1{position:fixed;top:16%;left:8.2%;font:500 clamp(36px,3.52vw,78px)/1 Urba
 <script>const city=document.querySelector('#city'),scene=city.parentNode
 const grain=document.querySelector('#grain')
 
-const firstFrame=new Set(['city','sky','thatch','lettering','grass','lamps','weather','controls'])
+const firstFrame=new Set(['city','sky','thatch','lettering','grass','lamps','weather','controls','grain'])
 function present(part){
  if(!firstFrame.delete(part)||firstFrame.size)return
+ clearTimeout(overlookSafety)
  document.documentElement.classList.remove('assembling')
+ syncOverlook()
 }
+addEventListener('overlookready',()=>{firstFrame.clear();syncOverlook()},{once:true})
 for(const id of ['city','sky','thatch']){
  const image=document.getElementById(id)
  const done=()=>{present(id);if(!image.naturalWidth&&id==='city')present('lamps')}
- image.addEventListener('load',done,{once:true})
- image.addEventListener('error',done,{once:true})
  if(image.complete)done()
- else image.decode?.().then(done,()=>{if(image.complete)done()})
+ else{
+  image.addEventListener('load',done,{once:true})
+  image.addEventListener('error',done,{once:true})
+  image.decode?.().then(done,()=>{if(image.complete)done()})
+ }
 }
 if(document.fonts)document.fonts.load('500 38px Urbanist','Kael Adair').then(()=>present('lettering'),()=>present('lettering'))
 else present('lettering')
 const smallScreen=matchMedia('(pointer:coarse)')
-const overlookJobs=[],overlookLayouts=[]
-let overlookPending=false,overlookResize,overlookSize=''
+const quietOverlook=matchMedia('(prefers-reduced-motion: reduce)')
+const overlookJobs=[],overlookLayouts=[],overlookTicks=[]
+
+function* overlookTextures(surface){
+ let state=119,seed=719
+ // 2^31 = 1 modulo 2147483647. Folding the upper bits gives the exact
+ // original Park–Miller sequence without a floating-point remainder.
+ function advance(n){
+  const next=n*16807
+  const folded=(next&2147483647)+Math.floor(next/2147483648)
+  return folded>=2147483647?folded-2147483647:folded
+ }
+ function rand(){return (state=advance(state))/2147483647}
+ function random(){return (seed=advance(seed))/2147483647}
+ const smooth=u=>u<0?0:u>1?1:u*u*(3-2*u)
+ const noiseTable=new Float32Array(1024)
+ for(let i=0;i<noiseTable.length;i++)noiseTable[i]=rand()*2-1
+  // The feathery awns share a curved spine. Light catches only the outside edge.
+ function* plume(i){
+  const spr=surface(152,420),b=spr.getContext('2d')
+  const bow=16+rand()*56,thick=8+rand()*10
+  const lit=['#392d23','#524333','#78634b','#a08a68'][i%4]
+  for(let j=0;j<1750;j++){
+   if(!(j%128))yield
+   const u=rand(),y=409-361*u,x=43+bow*u*u,side=rand()<.5?-1:1
+   const z=(.12+Math.pow(Math.sin(Math.PI*u),.65))*(.36+rand()*.76)
+   const dy=6+rand()*48,dx=thick*side*z+bow*u*dy/185
+   b.strokeStyle=side<0&&rand()<.44?lit:rand()<.5?'#211910':'#100f0b'
+   b.globalAlpha=.32+rand()*.6;b.lineWidth=.65+rand()*2.1
+   b.beginPath();b.moveTo(x,y);b.quadraticCurveTo(x+dx*.81,y-dy*.45,x+dx,y-dy);b.stroke()
+  }
+  return spr
+ }
+
+ 
+ // Both cloud banks share the horizontal samples of all six octaves.
+ // Only their vertical coordinates vary from row to row.
+ const columns=1536,weights=new Float64Array(columns*6)
+ const lower=new Uint8Array(columns*6),upper=new Uint8Array(columns*6)
+ function field(){
+  const table=new Float32Array(16384)
+  for(let j=0;j<table.length;j++)table[j]=random()*2-1
+  return (index,y)=>{
+   const j=Math.floor(y),b=smooth(y-j),a=weights[index]
+   const l=lower[index],r=upper[index],y0=(j&127)<<7,y1=((j+1)&127)<<7
+   return ((1-a)*table[l+y0]+a*table[r+y0])*(1-b)+((1-a)*table[l+y1]+a*table[r+y1])*b
+  }
+ }
+ function* bank(){
+  if(!banks.length)for(let m=0;m<6;m++){
+   const n=4<<m
+   for(let i=0;i<columns;i++){
+    const x=i/columns*n,p=columns*m+i,j=Math.floor(x)
+    lower[p]=j&(n-1);upper[p]=(j+1)&(n-1)
+    weights[p]=smooth(x-j)
+   }
+   yield
+  }
+  const base=surface(columns,192),c=base.getContext('2d')
+  const w=columns,h=192,im=c.createImageData(w,h)
+  const noise=field(),warp=field()
+  const powers=Array.from({length:6},(_,i)=>(1<<i)**.85)
+  for(let j=0;j<h;j++){
+   if(!(j%2))yield
+   const v=j/h
+   for(let i=0;i<w;i++){
+    const y=v*5+.58*warp(i,v*2)+.13*warp(i+2*columns,v*4)
+    let value=0
+    for(let m=0;m<6;m++)value+=noise(i+columns*m,y*(1<<m))/powers[m]
+    const p=4*(i+j*w),shade=128+value*107
+    im.data[p]=im.data[p+1]=im.data[p+2]=shade
+    im.data[p+3]=255
+   }
+  }
+  c.putImageData(im,0,0)
+  return base
+ }
+
+ const heads=[],banks=[]
+ for(let i=0;i<24;i++)heads.push(yield* plume(i))
+ for(let i=0;i<2;i++)banks.push(yield* bank())
+ const tile=surface(512,512)
+ const tc=tile.getContext('2d'),em=tc.createImageData(512,512)
+ for(let i=0;i<em.data.length;i+=4){
+  if(!(i%32768))yield
+  em.data[i]=em.data[i+1]=em.data[i+2]=128+(random()+random()+random()-1.5)*129
+  em.data[i+3]=255
+ }
+ tc.putImageData(em,0,0)
+ return {noiseTable,heads,banks,tile,seed}
+}
+function makeTextures(){
+ const surface=(w,h)=>{
+  const canvas=document.createElement('canvas')
+  canvas.width=w;canvas.height=h
+  return canvas
+ }
+ function* local(){applyTextures(yield* overlookTextures(surface))}
+ function applyTextures(data){
+  useGrass(data)
+  useWeather(data)
+ }
+ function background(){
+  try{
+   const job=overlookTextures((w,h)=>new OffscreenCanvas(w,h))
+   let step
+   do{step=job.next()}while(!step.done)
+   const data=step.value
+   const bitmap=c=>c.transferToImageBitmap()
+   data.heads=data.heads.map(bitmap)
+   data.banks=data.banks.map(bitmap)
+   data.tile=bitmap(data.tile)
+   self.postMessage(data,[...data.heads,...data.banks,data.tile,data.noiseTable.buffer])
+  }catch{self.postMessage(null)}
+ }
+ let url,worker,timeout,finished=false
+ function done(data){
+  if(finished)return
+  finished=true
+  if(worker)worker.terminate()
+  if(url)URL.revokeObjectURL(url)
+  clearTimeout(timeout)
+  if(data)applyTextures(data)
+  else prepareOverlook(local())
+ }
+ try{
+  if(typeof Worker==='undefined'||typeof OffscreenCanvas==='undefined'||
+     !OffscreenCanvas.prototype.transferToImageBitmap){done(null);return}
+  const source=overlookTextures.toString()+'\n('+background.toString()+')()'
+  url=URL.createObjectURL(new Blob([source],{type:'text/javascript'}))
+  worker=new Worker(url)
+  worker.onmessage=e=>done(e.data)
+  worker.onmessageerror=()=>done(null)
+  worker.onerror=e=>{e.preventDefault();done(null)}
+  timeout=setTimeout(()=>done(null),2600)
+ }catch{done(null)}
+}
+let useGrass,useWeather
+
+let overlookFrame=0,overlookResize=0,overlookLive=false,overlookSize=''
+function queueOverlook(){
+ if(!overlookFrame&&!document.hidden&&(overlookLive||overlookJobs.length&&(!window.inRoom||firstFrame.size)))
+  overlookFrame=requestAnimationFrame(runOverlook)
+}
+function runOverlook(now){
+ overlookFrame=0
+ if(document.hidden||window.inRoom&&!firstFrame.size)return
+ if(overlookLive)for(let i=0;i<overlookTicks.length;i++)overlookTicks[i].draw(now)
+ if(overlookJobs.length){
+  const until=performance.now()+(firstFrame.size?8:(smallScreen.matches?3:4))
+  do{
+   const job=overlookJobs.shift()
+   if(!job.next().done)overlookJobs.push(job)
+  }while(overlookJobs.length&&performance.now()<until)
+ }
+ queueOverlook()
+}
 function prepareOverlook(job){
  overlookJobs.push(job)
- if(!overlookPending){
-  overlookPending=true
-  requestAnimationFrame(()=>setTimeout(runOverlookJobs,0))
- }
-}
-function runOverlookJobs(){
- if(document.hidden){
-  document.addEventListener('visibilitychange',runOverlookJobs,{once:true})
-  return
- }
- if(window.inRoom&&!firstFrame.size){setTimeout(runOverlookJobs,250);return}
- const until=performance.now()+(firstFrame.size?8:(smallScreen.matches?3:4))
- do{
-  const job=overlookJobs.shift()
-  if(!job.next().done)overlookJobs.push(job)
- }while(overlookJobs.length&&performance.now()<until)
- overlookPending=overlookJobs.length>0
- if(overlookPending)requestAnimationFrame(()=>setTimeout(runOverlookJobs,0))
+ queueOverlook()
 }
 function watchSize(fn){
  overlookLayouts.push(fn)
@@ -272,41 +419,76 @@ function watchSize(fn){
 }
 function viewSize(){return innerWidth+'x'+innerHeight+'@'+devicePixelRatio}
 overlookSize=viewSize()
+function measureOverlook(){
+ overlookResize=0
+ const size=viewSize()
+ if(size===overlookSize)return
+ overlookSize=size
+ for(const layout of overlookLayouts)layout()
+}
+function syncOverlook(){
+ const paused=document.hidden||!!window.inRoom
+ const live=!paused&&!firstFrame.size&&!quietOverlook.matches
+ if(overlookFrame){cancelAnimationFrame(overlookFrame);overlookFrame=0}
+ if(paused&&overlookResize){clearTimeout(overlookResize);overlookResize=0}
+ if(!paused)measureOverlook()
+ const changed=overlookLive!==live
+ overlookLive=live
+ for(const effect of overlookTicks)if(changed||quietOverlook.matches)effect.reset()
+ queueOverlook()
+}
+function watchOverlook(draw,reset){
+ overlookTicks.push({draw,reset})
+ reset()
+}
+document.addEventListener('visibilitychange',syncOverlook)
+quietOverlook.addEventListener('change',syncOverlook)
+// The outbound journey sets inRoom synchronously after announcing travel.
+addEventListener('journey',()=>queueMicrotask(syncOverlook))
+addEventListener('pageshow',e=>{if(e.persisted)syncOverlook()})
 addEventListener('resize',()=>{
- clearTimeout(overlookResize)
- overlookResize=setTimeout(()=>{
-  const size=viewSize()
-  if(size===overlookSize)return
-  overlookSize=size
-  for(const layout of overlookLayouts)layout()
- },150)
+ if(overlookResize)clearTimeout(overlookResize)
+ if(document.hidden||window.inRoom&&!firstFrame.size){overlookResize=0;return}
+ overlookResize=setTimeout(measureOverlook,150)
 },{passive:true})
 let textureRevision=0
 function* texture(revision){
- const w=Math.floor(Math.min(3840,innerWidth*devicePixelRatio)),h=Math.floor(Math.min(2160,innerHeight*devicePixelRatio))
+ const w=Math.max(1,Math.floor(Math.min(3840,innerWidth*devicePixelRatio)))
+ const h=Math.max(1,Math.floor(Math.min(2160,innerHeight*devicePixelRatio)))
  if(grain.width===w&&grain.height===h&&grain.dataset.ready)return
- const ctx=grain.getContext('2d'),frame=ctx.createImageData(w,h)
- const pixels=new Uint32Array(frame.data.buffer)
- for(let p=0;p<pixels.length;){
+ // Keep the old film visible through a resize. On first load the main element
+ // is already covered, so write straight into the destination canvas.
+ const sheet=grain.dataset.ready?document.createElement('canvas'):grain
+ sheet.width=w;sheet.height=h
+ const rows=Math.min(h,Math.max(1,Math.floor(65536/w)))
+ const ctx=sheet.getContext('2d'),strip=ctx.createImageData(w,rows)
+ const pixels=new Uint32Array(strip.data.buffer)
+ for(let y=0;y<h;y+=rows){
   if(revision!==textureRevision)return
-  const end=Math.min(p+32768,pixels.length)
-  for(;p<end;p++)pixels[p]=0xff000000|Math.round(Math.random()*255)*65793
+  const count=w*Math.min(h-y,rows)
+  for(let j=0;j<count;j++)pixels[j]=0xff000000|((Math.random()*255+.5)|0)*65793
+  ctx.putImageData(strip,0,y)
   yield
  }
  if(revision!==textureRevision)return
- grain.width=w;grain.height=h;ctx.putImageData(frame,0,0);grain.dataset.ready='1'
+ if(sheet!==grain){
+  grain.width=w;grain.height=h
+  grain.getContext('2d').drawImage(sheet,0,0)
+  sheet.width=sheet.height=1
+ }
+ grain.dataset.ready='1'
+ present('grain')
 }
 watchSize(()=>prepareOverlook(texture(++textureRevision)))
 
 function init(){
  const w=city.naturalWidth,height=city.naturalHeight
  if(!w||!height)return
- const quiet=matchMedia('(prefers-reduced-motion: reduce)')
+ const quiet=quietOverlook
  const raw=atob(document.getElementById('lamps').textContent)
  const lamps=new Uint8Array(raw.length)
  for(let i=0;i<lamps.length;i++)lamps[i]=raw.charCodeAt(i)
- const src=document.createElement('canvas')
- let moving,x0=0,top=0,sw=0,sh=0,revision=0,clock=0,frame,last=0
+ let moving,x0=0,top=0,sw=0,sh=0,revision=0,clock=0,last=0
  let flickers=new Float64Array(0)
  const layers=[scene.querySelector('canvas')]
  for(let i=0;i<5;i++){
@@ -396,8 +578,6 @@ function init(){
   }
   if(job!==revision)return
   x0=left;top=y0;sw=width;sh=h
-  src.width=sw;src.height=sh
-  src.getContext('2d').drawImage(city,-x0,-top)
   moving=canvas(layers[5],x0,top,sw,sh)
   moving.translate(-x0,-top)
   flickers=new Float64Array(samples)
@@ -441,8 +621,8 @@ function init(){
  const lamp=document.createElement('canvas')
  lamp.width=lamp.height=32
  glow(lamp.getContext('2d'),16,16,11,1,'255,238,209')
- function animate(now){if(window.inRoom){last=now;frame=requestAnimationFrame(animate);return}
-  frame=requestAnimationFrame(animate)
+ function shimmer(now){
+  if(!moving)return
   if(now-last<39)return
   clock+=Math.min(75,now-last)*.001;last=now
   moving.clearRect(x0,top,sw,sh)
@@ -458,14 +638,15 @@ function init(){
     moving.fillRect(x-2,y-1,5,3)
    }else{
     moving.globalAlpha=a*.69
-    moving.drawImage(src,x-3-x0,y-2-top,7,5,x-3.8+fine*.87,y-2.7+local*.42,9,6)
+    moving.drawImage(city,x-3,y-2,7,5,x-3.8+fine*.87,y-2.7+local*.42,9,6)
    }
   }
   for(const {path,length,speed,offset,reverse} of tracks){
    const u=(t*speed/length+offset)%1
    const d=length*(reverse?1-u:u)
-   const j=path.findIndex(point=>point.length>=d)
-   if(j<1)continue
+   let j=0
+   while(j<path.length&&path[j].length<d)j++
+   if(!j||j===path.length)continue
    const b=path[j],a=path[j-1],f=(d-a.length)/(b.length-a.length)
    const x=a.x+f*(b.x-a.x),y=a.y+f*(b.y-a.y)
    if(x<x0-6||x>x0+sw+6)continue
@@ -474,53 +655,31 @@ function init(){
   }
  }
  function restart(){
-  if(!moving)return
-  cancelAnimationFrame(frame)
-  if(quiet.matches)moving.clearRect(x0,top,sw,sh)
-  else if(!document.hidden){last=performance.now();frame=requestAnimationFrame(animate)}
+  last=performance.now()
+  if(moving&&quiet.matches)moving.clearRect(x0,top,sw,sh)
  }
- quiet.addEventListener('change',restart)
- document.addEventListener('visibilitychange',restart)
+ watchOverlook(shimmer,restart)
  watchSize(fit)
-
 }
 function startCity(){prepareOverlook((function*(){init()})())}
 if(city.complete)startCity();else city.addEventListener('load',startCity,{once:true})
 
 ;(()=>{
  const layers=['meadow','near'].map(id=>document.getElementById(id).getContext('2d'))
- const reduced=matchMedia('(prefers-reduced-motion:reduce)')
- let seed=119,w,h,frame,last=0,t=0,plants=[]
+
+ let seed=119,w,h,last=0,t=0,plants=[]
  function rand(){return (seed=seed*16807%2147483647)/2147483647}
- const noiseTable=Float32Array.from({length:1024},()=>rand()*2-1)
+ let noiseTable
  function noise(x){
   const i=Math.floor(x),f=x-i
   return noiseTable[i&1023]+(noiseTable[(i+1)&1023]-noiseTable[i&1023])*f*f*(3-2*f)
  }
- // The feathery awns share a curved spine. Light catches only the outside edge.
- function* plume(i){
-  const spr=document.createElement('canvas'),b=spr.getContext('2d')
-  spr.width=152;spr.height=420
-  const bow=16+rand()*56,thick=8+rand()*10
-  const lit=['#392d23','#524333','#78634b','#a08a68'][i%4]
-  for(let j=0;j<1750;j++){
-   if(!(j%128))yield
-   const u=rand(),y=409-361*u,x=43+bow*u*u,side=rand()<.5?-1:1
-   const z=(.12+Math.pow(Math.sin(Math.PI*u),.65))*(.36+rand()*.76)
-   const dy=6+rand()*48,dx=thick*side*z+bow*u*dy/185
-   b.strokeStyle=side<0&&rand()<.44?lit:rand()<.5?'#211910':'#100f0b'
-   b.globalAlpha=.32+rand()*.6;b.lineWidth=.65+rand()*2.1
-   b.beginPath();b.moveTo(x,y);b.quadraticCurveTo(x+dx*.81,y-dy*.45,x+dx,y-dy);b.stroke()
-  }
-  return spr
- }
- const heads=[]
+ let heads
 
- let strata,baseFade,ready=false,layoutRevision=0
+ let strata,baseFade,rest,ready=false,layoutRevision=0
  function fitGrass(){
   const rev=++layoutRevision
   ready=false
-  cancelAnimationFrame(frame)
   prepareOverlook(layout(rev))
  }
  function* layout(rev){
@@ -587,6 +746,8 @@ if(city.complete)startCity();else city.addEventListener('load',startCity,{once:t
 
   plants.sort((a,b)=>a.z-b.z)
   strata=[[],[]]
+  rest=new Float64Array(plants.length*20)
+  let cursor=0
   const bounds=[1,Math.ceil(h*.22)]
   for(const s of plants){
    const dl=s.len*s.zoom
@@ -598,8 +759,15 @@ if(city.complete)startCity();else city.addEventListener('load',startCity,{once:t
    s.dl=dl/10
    s.windX=s.x/w
    s.offset=s.phase*88+s.windX
+   s.spine=cursor
+   for(let j=0;j<10;j++){
+    const angle=s.angle+s.curve*curve[j*7]
+    rest[cursor++]=Math.sin(angle)
+    rest[cursor++]=Math.cos(angle)
+   }
    strata[s.depth].push(s)
   }
+  plants=[]
   yield
   for(let i=0;i<2;i++){
    if(rev!==layoutRevision)return
@@ -651,7 +819,7 @@ if(city.complete)startCity();else city.addEventListener('load',startCity,{once:t
  // Short-lived local brush force, fed through the existing spring response.
  const brush={x:0,y:0,time:-1000,force:0}
  addEventListener('pointermove',e=>{
-  if(reduced.matches||e.pointerType==='touch'||e.buttons)return
+  if(!overlookLive||e.pointerType==='touch'||e.buttons)return
   const now=performance.now(),dt=now-brush.time
   const dx=e.clientX-brush.x,dy=e.clientY-brush.y
   const speed=dt<110?(dx+.15*dy)/Math.max(5,dt):0
@@ -664,6 +832,7 @@ if(city.complete)startCity();else city.addEventListener('load',startCity,{once:t
 
   const c=layers[depth],d=scale[depth],baseline=c.canvas.height
   const layer=strata[depth]
+  let stroke,fill
   if(!start)c.clearRect(0,-h-2,w+2,h+6)
   for(let i=start;i<layer.length&&i<end;i++){
    const s=layer[i]
@@ -691,15 +860,22 @@ if(city.complete)startCity();else city.addEventListener('load',startCity,{once:t
    // Rotate the unit vector instead of recomputing sin/cos on every segment.
    const turn=s.b*.055,ct=Math.cos(turn),st=Math.sin(turn)
    let ca=Math.cos(s.az+.5*turn),sa=Math.sin(s.az+.5*turn)
-   const cr=Math.cos(s.roll+s.b),sr=Math.sin(s.roll+s.b)
+   const cr=s.head?0:Math.cos(s.roll+s.b),sr=s.head?0:Math.sin(s.roll+s.b)
+   // Wind contributes 2*a*u + (.42*b-a)*u² to the rest angle.
+   // Its second difference is constant. Advance both rotations with
+   // complex products instead of evaluating the 10 angle pairs anew.
+   const q=.42*s.b-s.a,change=.02*q
+   const first=.1*s.a+.0025*q,step=.2*s.a+change
+   const cs2=Math.cos(change),sn2=Math.sin(change)
+   let cs1=Math.cos(step),sn1=Math.sin(step),cs0=Math.cos(first),sn0=Math.sin(first)
    let dx,dy
    edge[0]=x;edge[1]=y
    let left=x,right=x
    for(let j=0;j<10;j++){
     const base=j*7
-    const angle=s.angle+s.curve*curve[base]+s.a*curve[base+1]+s.b*curve[base+2]
-    const sx=Math.sin(angle),perspective=1+curve[base+3]*sx*sa
-    dx=sx*ca;dy=Math.cos(angle)
+    const at=s.spine+2*j,rs=rest[at],rc=rest[at+1]
+    const sx=rs*cs0+rc*sn0,perspective=1+curve[base+3]*sx*sa
+    dx=sx*ca;dy=rc*cs0-rs*sn0
     x+=dl*dx*perspective;y-=dl*dy*perspective
     const p=j*2+2
     edge[p]=x;edge[p+1]=y
@@ -710,9 +886,13 @@ if(city.complete)startCity();else city.addEventListener('load',startCity,{once:t
      edge[p+20]=x+blade*dy;edge[p+21]=y+blade*dx
     }
     if(j<9){
-     const prev=ca
+     const prev=ca,c0=cs0,c1=cs1
      ca=ca*ct-sa*st
      sa=sa*ct+prev*st
+     cs0=c0*c1-sn0*sn1
+     sn0=sn0*c1+c0*sn1
+     cs1=c1*cs2-sn1*sn2
+     sn1=sn1*cs2+c1*sn2
     }
    }
    s.tipX=x;s.tipY=y
@@ -728,7 +908,8 @@ if(city.complete)startCity();else city.addEventListener('load',startCity,{once:t
    c.beginPath();c.moveTo(edge[0],edge[1])
    for(let j=2;j<22;j+=2)c.lineTo(edge[j],edge[j+1])
    if(s.head){
-    c.strokeStyle=s.color;c.lineWidth=s.width;c.stroke()
+    if(stroke!==s.color)c.strokeStyle=stroke=s.color
+    c.lineWidth=s.width;c.stroke()
     const a=angle+.32*(s.b-s.a),cs=d*Math.cos(a),sn=d*Math.sin(a),zoom=s.zoom*1.13
     c.setTransform(zoom*cs,zoom*sn,-sn,cs,d*x,baseline+d*y)
     c.drawImage(s.head,-l*43/420,-l*409/420,l*152/420,l)
@@ -736,7 +917,8 @@ if(city.complete)startCity();else city.addEventListener('load',startCity,{once:t
    }else{
     for(let j=38;j>=22;j-=2)c.lineTo(edge[j],edge[j+1])
     c.lineTo(s.x+s.width,s.root)
-    c.fillStyle=s.color;c.fill()
+    if(fill!==s.color)c.fillStyle=fill=s.color
+    c.fill()
    }
   }
   if(depth===1&&end>=layer.length){c.fillStyle=baseFade;c.fillRect(0,-.22*h,w,.22*h)}
@@ -744,9 +926,8 @@ if(city.complete)startCity();else city.addEventListener('load',startCity,{once:t
  // Interleave the two focal depths. Each integrates at elapsed wall time,
  // including on a 120 Hz phone or when the display changes its refresh rate.
  let depth=0,previous=[0,0],next=0
- function tick(now){if(window.inRoom){last=now;frame=requestAnimationFrame(tick);return}
-  frame=requestAnimationFrame(tick)
-  if(now<next)return
+ function sway(now){
+  if(!ready||now<next)return
   const cadence=1000/(smallScreen.matches?48:60)
   next=Math.max(next+cadence,now+cadence*.42)
   t+=Math.min(.05,(now-last)*.001)
@@ -756,21 +937,17 @@ if(city.complete)startCity();else city.addEventListener('load',startCity,{once:t
   depth=1-depth
  }
  function run(){
-  cancelAnimationFrame(frame)
   last=next=previous[0]=previous[1]=performance.now()
-  if(ready&&!reduced.matches&&!document.hidden)frame=requestAnimationFrame(tick)
  }
- function* seedHeads(){
-  for(let i=0;i<24;i++)heads.push(yield* plume(i))
+ useGrass=data=>{
+  heads=data.heads;noiseTable=data.noiseTable
+  watchOverlook(sway,run)
   watchSize(fitGrass)
  }
- document.addEventListener('visibilitychange',run)
- reduced.addEventListener('change',run)
- prepareOverlook(seedHeads())
 })()
 
 ;(()=>{
- const quiet=matchMedia('(prefers-reduced-motion: reduce)')
+ const quiet=quietOverlook
  const air=document.querySelector('#air'), cloud=air.getContext('2d')
  const film=document.querySelector('#emulsion'),grain=film.getContext('2d')
  const plane=document.querySelector('#beacon')
@@ -779,74 +956,19 @@ if(city.complete)startCity();else city.addEventListener('load',startCity,{once:t
  const smooth=u=>u<0?0:u>1?1:u*u*(3-2*u)
  // Periodic value noise with a vertical warp keeps the edges of the cloud banks irregular.
 
- // Both cloud banks share the horizontal samples of all six octaves.
- // Only their vertical coordinates vary from row to row.
- const columns=1536,weights=new Float64Array(columns*6)
- const lower=new Uint8Array(columns*6),upper=new Uint8Array(columns*6)
- function field(){
-  const table=new Float32Array(16384)
-  for(let j=0;j<table.length;j++)table[j]=random()*2-1
-  return (index,y)=>{
-   const j=Math.floor(y),b=smooth(y-j),a=weights[index]
-   const l=lower[index],r=upper[index],y0=(j&127)<<7,y1=((j+1)&127)<<7
-   return ((1-a)*table[l+y0]+a*table[r+y0])*(1-b)+((1-a)*table[l+y1]+a*table[r+y1])*b
-  }
- }
- function* bank(){
-  if(!banks.length)for(let m=0;m<6;m++){
-   const n=4<<m
-   for(let i=0;i<columns;i++){
-    const x=i/columns*n,p=columns*m+i,j=Math.floor(x)
-    lower[p]=j&(n-1);upper[p]=(j+1)&(n-1)
-    weights[p]=smooth(x-j)
-   }
-   yield
-  }
-  const base=document.createElement('canvas'),c=base.getContext('2d')
-  const w=base.width=columns,h=base.height=192,im=c.createImageData(w,h)
-  const noise=field(),warp=field()
-  const powers=Array.from({length:6},(_,i)=>(1<<i)**.85)
-  for(let j=0;j<h;j++){
-   if(!(j%2))yield
-   const v=j/h
-   for(let i=0;i<w;i++){
-    const y=v*5+.58*warp(i,v*2)+.13*warp(i+2*columns,v*4)
-    let value=0
-    for(let m=0;m<6;m++)value+=noise(i+columns*m,y*(1<<m))/powers[m]
-    const p=4*(i+j*w),shade=128+value*107
-    im.data[p]=im.data[p+1]=im.data[p+2]=shade
-    im.data[p+3]=255
-   }
-  }
-  c.putImageData(im,0,0)
-  return base
- }
-
- const banks=[]
- let pattern
- function* atmosphere(){
-  for(let i=0;i<2;i++)banks.push(yield* bank())
-  const tile=document.createElement('canvas')
-  tile.width=tile.height=512
-  const tc=tile.getContext('2d'),em=tc.createImageData(512,512)
-  for(let i=0;i<em.data.length;i+=4){
-   if(!(i%32768))yield
-   em.data[i]=em.data[i+1]=em.data[i+2]=128+(random()+random()+random()-1.5)*129
-   em.data[i+3]=255
-  }
-  tc.putImageData(em,0,0)
-  pattern=grain.createPattern(tile,'repeat')
+ let banks,pattern
+ useWeather=data=>{
+  banks=data.banks;seed=data.seed
+  pattern=grain.createPattern(data.tile,'repeat')
   watchSize(size)
-  resume()
+  watchOverlook(weather,resume)
   present('weather')
-  document.addEventListener('visibilitychange',resume)
-  quiet.addEventListener('change',resume)
  }
  function expose(){
   grain.setTransform(1,0,0,1,-Math.floor(random()*512),-Math.floor(random()*512))
   grain.fillStyle=pattern;grain.fillRect(0,0,film.width+512,film.height+512)
  }
- let w,h,seconds=0,last=0,frame,lastCloud=-1,lastFilm=-1,lastFlight=-1
+ let w,h,seconds=0,last=0,lastCloud=-1,lastFilm=-1,lastFlight=-1
  function clouds(){
   const W=air.width,H=air.height
   cloud.clearRect(0,0,W,H)
@@ -863,6 +985,12 @@ if(city.complete)startCity();else city.addEventListener('load',startCity,{once:t
   air.width=Math.min(1536,w);air.height=Math.round(Math.min(240,h*.24))
   const scale=Math.min(1.65,devicePixelRatio,3000/w)
   film.width=Math.round(w*scale);film.height=Math.round(h*.39*scale)
+  const span=Math.max(w,.94*h),horizon=w<=h?.389:.384
+  for(const craft of routes){
+   const r=craft.route,vx=(r[2]-r[0])*span,vy=(r[3]-r[1])*h*horizon/.384
+   craft.angle=Math.atan2(vy,vx);craft.length=Math.hypot(vx,vy)
+   craft.dx=Math.cos(craft.angle);craft.dy=Math.sin(craft.angle)
+  }
   clouds();expose()
  }
  // Project motion in perspective. The low arrivals barely change bearing,
@@ -879,7 +1007,9 @@ if(city.complete)startCity();else city.addEventListener('load',startCity,{once:t
   const el=document.createElement('canvas')
   el.width=el.height=96
   plane.append(el)
-  return {route,el,c:el.getContext('2d'),period:1.02+.085*(i%4),phase:i*.37,index:i}
+  const c=el.getContext('2d')
+  c.setTransform(3,0,0,3,48,48);c.globalCompositeOperation='lighter'
+  return {route,el,c,shown:null,period:1.02+.085*(i%4),phase:i*.37,index:i}
  })
  const glints=new WeakMap()
  function bloom(c,x,y,rx,ry,angle,rgb,power,core=false){
@@ -902,14 +1032,15 @@ if(city.complete)startCity();else city.addEventListener('load',startCity,{once:t
  function flight(){
   const scale=Math.max(.9,Math.min(1.6,h/810)),span=Math.max(w,.94*h)
   const horizon=w<=h?.389:.384
-  for(const {route,el,c,period,phase,index} of routes){
+  for(const craft of routes){
+   const {route,el,c,period,phase,index}=craft
    const [x0,y0,x1,y1,duration,repeat,offset,range,size,kind]=route
    const age=(seconds+offset)%repeat,u=age/duration
-   if(u>1){el.style.visibility='hidden';continue}
+   if(u>1){if(craft.shown!==false){craft.shown=false;el.style.visibility='hidden'}continue}
    const z=1+(range-1)*u,f=u*range/z
    const x=w*.5+((x0+(x1-x0)*f)-.5)*span
    const y=y0+(y1-y0)*f
-   if(x< -16||x>w+16){el.style.visibility='hidden';continue}
+   if(x< -16||x>w+16){if(craft.shown!==false){craft.shown=false;el.style.visibility='hidden'}continue}
    const fade=smooth(age/7)*smooth((duration-age)/9)
    const veil=1-.54*smooth((y-.291)/.095)
    const power=fade*veil*(.94+.045*Math.sin(7*x/span+age*.46)+.015*Math.sin(age*2+phase))
@@ -919,14 +1050,12 @@ if(city.complete)startCity();else city.addEventListener('load',startCity,{once:t
    const pulse=(v,width)=>Math.exp(-(((beat-v)/width)**2))
    const white=pulse(.2,.051)+(index%3===0?.68*pulse(.345,.046):0)
    const red=pulse(.73,.098)
-   el.style.visibility='visible'
+   if(!craft.shown){craft.shown=true;el.style.visibility='visible'}
    el.style.transform='translate3d('+(x-16)+'px,'+(y*horizon/.384*h-16)+'px,0)'
-   c.setTransform(3,0,0,3,48,48);c.clearRect(-16,-16,32,32)
-   c.globalCompositeOperation='lighter'
+   c.clearRect(-16,-16,32,32)
    // Integrate a short exposure along the projected flight direction.
-   const vx=(x1-x0)*span,vy=(y1-y0)*h*horizon/.384
-   const angle=Math.atan2(vy,vx)
-   const travel=Math.min(1.1,Math.hypot(vx,vy)*range/(duration*z*z*40))
+   const angle=craft.angle
+   const travel=Math.min(1.1,craft.length*range/(duration*z*z*40))
    const haze=smooth((y-.257)/.12)
    function light(lx,ly,radius,color,level,strobe=false){
     const a=power*level
@@ -934,7 +1063,7 @@ if(city.complete)startCity();else city.addEventListener('load',startCity,{once:t
     const width=radius*(1+.55*haze)
     const trail=travel*(strobe?.22:1)
     const center=Math.max(.62,width*.86)
-    bloom(c,lx-.42*trail*Math.cos(angle),ly-.42*trail*Math.sin(angle),
+    bloom(c,lx-.42*trail*craft.dx,ly-.42*trail*craft.dy,
       center+.53*trail,center*.91,angle,color,a*(1.24-.44*haze),true)
     bloom(c,lx,ly,4.8*width,3.05*width,0,color,a*(.33+.09*haze))
     if(strobe)bloom(c,lx,ly,7.4*radius,.6*radius,0,'206,227,255',a*.22)
@@ -947,22 +1076,21 @@ if(city.complete)startCity();else city.addEventListener('load',startCity,{once:t
    }
   }
  }
- function tick(now){if(window.inRoom){last=now;frame=requestAnimationFrame(tick);return}
-  if(now-last<14){frame=requestAnimationFrame(tick);return}
+ function weather(now){
+  if(now-last<14)return
   seconds+=Math.min(.12,(now-last)*.001)
   last=now
   if(seconds-lastCloud>=.1){clouds();lastCloud=seconds}
   if(seconds-lastFilm>=1/24){expose();lastFilm=seconds}
   if(!smallScreen.matches||seconds-lastFlight>=.03){flight();lastFlight=seconds}
-  frame=requestAnimationFrame(tick)
  }
  function resume(){
-  cancelAnimationFrame(frame)
-  plane.style.visibility=quiet.matches?"hidden":"visible"
-  if(!quiet.matches&&!document.hidden){last=performance.now();frame=requestAnimationFrame(tick)}
+  plane.style.visibility=quiet.matches?'hidden':'visible'
+  last=performance.now()
  }
- prepareOverlook(atmosphere())
 })()
+
+makeTextures()
 </script>
   <script>
 (()=>{

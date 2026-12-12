@@ -21,6 +21,8 @@ Open [localhost](http://127.0.0.1:8000/). The output goes to `public/`. Pushing 
 
 - The overlook uses layered artwork, canvas lighting, moving planes and wind-driven grass. It stays visible while the 3D resources load.
 - The camera follows one path into a Three.js scene. A second camera frames the same geometry for phones. Baked Cycles lighting is projected onto the visible surfaces using depth maps for each camera position.
+- Both camera stops are fixed. At build time, the site collects only the faces needed for both lenses, the approach, the CRT and the pool reflection. The browser loads this smaller mesh on the normal path. The full mesh supports the fallback camera.
+- The sky draws after solid geometry at rest. The desk uploads one image at a time, and the skyline pauses while indoors.
 - The pool uses a reflected camera and a refracted view of the basin. Water, glass, passing cars, palms, coffee steam and the CRT display run in the browser.
 - The desktop and mobile routes share one screen resolution from the final approach through the computer close-up. The CRT hit area follows the projected glass. Type on the screen is drawn from strokes and sampled on the curved mesh.
 - Reduced motion skips the camera move. A still view is available if WebGL 2 is unavailable.
@@ -29,3 +31,5 @@ Open [localhost](http://127.0.0.1:8000/). The output goes to `public/`. Pushing 
 ## Acknowledgments
 
 [Urbanist](https://github.com/coreyhu/Urbanist) is distributed under the SIL Open Font License, included in the page. [Three.js](https://threejs.org/) uses the [MIT license](assets/three-LICENSE.txt). The quadcopter is based on [Holybro’s X500 V2](https://docs.holybro.com/drone-development-kit/px4-development-kit-x500v2), adapted for the scene.
+
+The framed map uses a scan of the [1909 City and Suburban Street Map of Los Angeles](https://www.loc.gov/item/75693097/) from the Library of Congress. The smaller print uses a short excerpt from [Theodore Roosevelt’s 1910 speech at the Sorbonne](https://www.trlibrary.com/tr/quotes/citizenship). The two California art prints are original works for this scene.

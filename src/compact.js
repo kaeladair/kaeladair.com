@@ -48,6 +48,23 @@ export function decodeCompact(source) {
   const bytes = asBytes(source)
   if (bytes.length < HEADER) invalid()
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  // The two fixed lenses can share a smaller geometry stream. Store their
+  // coverage and the mirror pass beside the corresponding triangle order.
+  if (view.getUint32(0, true) === 0x33464743) {
+    const n = view.getUint32(16, true), stride = Math.ceil(n / 8)
+    const offset = 20 + 3*stride
+    if (!n || offset + HEADER > bytes.length || view.getUint32(offset, true) !== CGV2) invalid()
+    const data = decodeCompact(bytes.subarray(offset))
+    if (data.indices.length !== 3*n) invalid()
+    data.fixed = [0,1,2].map(i => {
+      const size = view.getUint32(4 + 4*i, true)
+      if (!size || size > n) invalid()
+      // Copy only the mask. Don't pin the inflated mesh via a subarray.
+      const first = 20 + i*stride
+      return {size, bits:new Uint8Array(bytes.subarray(first, first + stride))}
+    })
+    return data
+  }
   if (view.getUint32(0, true) !== CGV2) invalid()
   const n = view.getUint32(4, true), l = view.getUint32(8, true)
   const parts = view.getUint32(12, true), scale = view.getUint32(16, true)
@@ -144,7 +161,7 @@ export function decodeCompact(source) {
     start = end
   }
   if (start !== n) invalid()
-  return {positions, indices, normals, kind, surface, parts}
+  return {positions, indices, normals, kind, surface, parts, scale}
 }
 
 export async function readCompact(source) {
@@ -163,6 +180,7 @@ export function geometryFromCompact(data, {BufferGeometry, BufferAttribute}) {
   geom.setAttribute('kind', new BufferAttribute(data.kind, 1))
   geom.setAttribute('surface', new BufferAttribute(data.surface, 3, true))
   geom.userData.parts = data.parts
+  if (data.fixed) geom.userData.fixed = data.fixed
   return geom
 }
 

@@ -3,7 +3,7 @@ import {monitorCamera,glass} from './monitorCamera'
 import {connect,settings} from './bridge'
 import {clamp,smooth,frameFit,findFrame,entry,door} from './rail'
 import {framing} from './rail'
-import {travelRenderer} from './dolly'
+import {travelRenderer,exposure} from './dolly'
 const get=id=>document.getElementById(id)
 const room=get('room'),enter=get('mark'),exit=get('exitRoom'),scene=get('scene'),bake=get('transport')
 const track=get('dolly')
@@ -12,10 +12,11 @@ const keys=JSON.parse(get('lights').textContent),route=JSON.parse(get('route').t
 const reduced=matchMedia('(prefers-reduced-motion:reduce)')
 const narrow=()=>frameFit(innerWidth,innerHeight).phone
 const options=__TEST__?new URLSearchParams(location.search):null
-const study=options?.get('at')??null
+const study=__TEST__?options.get('at'):null
 const measure=__TEST__&&options.has('metrics')
-const report=measure?document.createElement('output'):null
-const startTime=performance.now()
+const report=__TEST__&&measure?document.createElement('output'):null
+const startTime=__TEST__?performance.now():0
+const saving=()=>navigator.connection?.saveData
 const capable=!!window.WebGL2RenderingContext&&!!window.DecompressionStream
 function setTravel(active){
  traveling=active
@@ -23,7 +24,7 @@ function setTravel(active){
  else document.body.classList.remove('riding')
  window.dispatchEvent(new Event('journey'))
 }
-if(measure){
+if(__TEST__&&measure){
  report.style.cssText='position:fixed;top:2px;left:8px;z-index:16;color:white;background:#1119;font:12px monospace;padding:4px'
  report.textContent='Preparing first view'
  document.body.append(report)
@@ -38,7 +39,8 @@ const onComputer=(phone,ok,reason)=>{
  readyLens=ok?phone:null;missing=!ok
  room.dataset.computer=ok?'ready':'fallback'
  if(!ok&&__TEST__)console.warn('Monitor',reason)
- if(focusDesk&&target&&at===1&&!traveling)inspect()
+ if(focusDesk&&target&&at===1&&!traveling&&(progress!==1||room.dataset.shot==='paper'))inspect()
+ else if(!traveling&&target&&at===1)controls()
 }
 function locate(){
  const lens=monitorCamera(0,narrow(),innerWidth/innerHeight)
@@ -60,6 +62,8 @@ function controls(){
 function here(){
  return [elapsed,0,progress?{monitor:smooth(progress),profileSeconds:reduced.matches?-1:Math.max(0,elapsed-(started??elapsed))}:null]
 }
+bake.onerror=()=>{bake.style.visibility='hidden'}
+bake.onload=()=>{bake.style.visibility=''}
 function paper(){
  if(!target||!focusDesk)return
  clearTimeout(waitDesk);cancelAnimationFrame(frame)
@@ -67,14 +71,14 @@ function paper(){
  const phone=narrow(),url=desk[+phone][7]
  const f=monitorCamera(1,phone,innerWidth/innerHeight)
  const source=monitorCamera(1,phone,phone?.57:1.8,true)
- const w=innerWidth*source.film*(phone?1.48:1.42)/f.film
+ const w=Math.max(innerHeight*source.ratio*1.04,innerWidth*source.film*(phone?1.48:1.42)/f.film)
  const h=w/source.ratio,y=innerHeight*.4695
- const size=innerWidth*.271/(.48*f.film)
+ const size=w*.271/(.48*source.film*(phone?1.48:1.42))
  bake.src=url.startsWith('./')?url:'data:image/webp;base64,'+url
  bake.style.cssText='width:'+w+'px;height:'+h+'px;left:50%;top:'+(y+.0305*h/(phone?1.48:1.42))+'px'
  profile.style.cssText='left:50%;top:'+y+'px;width:'+size+'px;height:'+(size*.75)+'px;font-size:'+size*.061+'px;padding:'+size*.074+'px'
  profile.textContent=profileText;shot('paper')
- progress=1
+ progress=1;started=elapsed-1
  controls()
 }
 function inspect(){
@@ -86,19 +90,32 @@ function inspect(){
   computer.removeAttribute('aria-busy')
   if(room.dataset.shot==='paper'){progress=0;started=null;settle(true,false);return}
  }
- if(reduced.matches||missing||!capable||options?.has('cold')){
+ if(reduced.matches||missing||!capable||(__TEST__&&options.has('cold'))){
   if(focusDesk)paper()
   else{progress=0;started=null;settle(true,false)}
   return
  }
  if(!view||readyLens!==narrow()){
-  if(!focusDesk){progress=0;started=null;settle(true,false);return}
+  if(!focusDesk){progress=0;started=null;room.dataset.focus='room';settle(true,false);return}
   computer.setAttribute('aria-busy','true')
-  waitDesk=setTimeout(paper,2200)
+  view?.warm()
+  waitDesk=setTimeout(paper,1800)
   return
  }
  computer.removeAttribute('aria-busy')
  cancelAnimationFrame(frame)
+ if(room.dataset.shot==='paper'){
+  // Do not remove the fallback until the matching lens has actually drawn
+  // the profile. A worker submission may trail the click by several frames.
+  const active=view,phone=narrow()
+  active.draw(...here(),()=>{
+   if(!focusDesk||active!==view||phone!==narrow()||readyLens!==phone||room.dataset.shot!=='paper')return
+   bake.removeAttribute('style');profile.removeAttribute('style')
+   shot('court');room.dataset.focus='screen'
+   hold()
+  })
+  return
+ }
  shot('court')
  if(document.hasFocus())exit.focus({preventScroll:true,focusVisible:false})
  const into=focusDesk
@@ -113,9 +130,11 @@ function inspect(){
   if(!progress)started=null
   view.draw(...here())
   if(progress!==+into){frame=requestAnimationFrame(tick);return}
+  tidy()
   room.dataset.focus=into?'screen':'room'
   if(into)profile.textContent=profileText
   controls()
+  if(!into&&!room.dataset.illumination&&traveller)view.sample(elapsed)
   if(!into&&document.hasFocus())computer.focus({preventScroll:true,focusVisible:false})
   hold()
  }
@@ -146,7 +165,7 @@ function center(){
 function hold(){
  cancelAnimationFrame(frame)
  last=performance.now()
- if(document.hidden||!view||at!==1||!target||reduced.matches)return
+ if(document.hidden||!view||at!==1||!target||reduced.matches||traveling)return
  const run=now=>{
   if(document.hidden||traveling||!target||!view)return
   if(!last||now-last>=31){
@@ -161,9 +180,9 @@ function shot(mode){
  if(room.dataset.shot!==mode)room.dataset.shot=mode
 }
 function expose(){
- if(focusDesk&&progress){inspect();return}
+ if(room.dataset.shot==='paper'&&focusDesk)return
  const settleDetail=traveller&&room.dataset.shot==='dolly'&&!reduced.matches
- view.draw(elapsed)
+ view.draw(...here())
  shot(settleDetail?'detail':'court')
 }
 room.addEventListener('transitionend',e=>{
@@ -228,13 +247,17 @@ function settle(inside,focus=true){
  document.body.classList.remove('riding')
  if(inside){
   if(view){
+   if(!saving()||focusDesk)view.warm()
    expose()
-  }else if(traveller){center();paint(1)}
-  else{shot('still');still()}
+  }else if(!focusDesk||room.dataset.shot!=='paper'){
+   if(traveller){center();paint(1)}
+   else{shot('still');still()}
+  }
   controls()
-  if(focusDesk)inspect()
+  if(focusDesk||progress)inspect()
   else hold()
  }else if(view&&traveller)view.sample(elapsed)
+ tidy()
  if(pendingDetail&&traveller)requestAnimationFrame(()=>{if(pendingDetail)prepareDetail(pendingDetail)})
  if(focus&&document.hasFocus())(inside?exit:enter).focus({preventScroll:true,focusVisible:false})
 }
@@ -250,6 +273,7 @@ function ride(){
  window.inRoom=true
  const duration=destination?2020:1640
  if(destination&&at<.25)view?.sample(elapsed+(1-at)*duration/1000)
+ if(!destination&&at===1&&traveller)view?.sample(elapsed)
  let prev=performance.now()
  const started=prev,deltas=[]
  // Keep touch displays within the GPU budget even on ProMotion screens.
@@ -259,19 +283,19 @@ function ride(){
   if(rate&&now+1.2<next){frame=requestAnimationFrame(step);return}
   if(rate)next=Math.max(now,next-1)+rate
   const gap=Math.max(0,now-prev)
-  if(measure&&gap)deltas.push(gap)
+  if(__TEST__&&measure&&gap)deltas.push(gap)
   prev=now
   // Skip elapsed wall time on an interruption, never fast-forward the shot.
   const dt=Math.min(40,gap)
   elapsed+=dt*.001
   at=clamp(at+(destination?1:-1)*dt/duration)
-  if(!destination&&at<.285)window.inRoom=false
+  if(!destination&&at<.285&&window.inRoom){window.inRoom=false;window.dispatchEvent(new Event('journey'))}
   paint(at)
   if(!traveling)return
   if(at!==+target)frame=requestAnimationFrame(step)
   else{
    settle(destination)
-   if(measure){
+   if(__TEST__&&measure){
     deltas.sort((a,b)=>a-b)
     report.textContent=readyTime+' · '+Math.round(prev-started)+' ms · '+deltas.length+' frames · p95 '+Math.round(deltas[Math.floor(deltas.length*.95)])+' · max '+Math.round(deltas.at(-1))
    }
@@ -293,7 +317,7 @@ function unavailable(error){
 let pendingDetail
 function prepareDetail(mesh){
  pendingDetail=mesh
- if(!traveller)return
+ if(!traveller||traveller.isPhone()!==mesh.phone)return
  // Geometry is transferred by the same worker as the stationary scene.
  // Never allocate another graphics pipeline in the middle of the approach.
  if(traveling&&(!target||at>.625))return
@@ -301,7 +325,7 @@ function prepareDetail(mesh){
  try{
   traveller.detail(mesh)
   room.dataset.detail=mesh.phone?'portrait':'landscape'
-  if(study!==null&&at<1){center();paint(at)}
+  if(__TEST__&&study!==null&&at<1){center();paint(at)}
  }catch(e){
   if(__TEST__)console.warn('Detailed lighting',String(e).slice(0,560))
  }
@@ -311,54 +335,69 @@ function useLight(img){
   if(!traveller||(traveling&&target&&at>.84))return
   if(traveller.project(img)){
    room.dataset.illumination='live'
-   if(study!==null&&at<1){center();paint(at)}
+   if(__TEST__&&study!==null&&at<1){center();paint(at)}
   }
  }finally{img.close?.()}
+}
+// Keep the small rest exposure as insurance. The renderer supplies the
+// high-resolution view directly, including water, foliage and CRT light.
+function tidy(){
+ if(!traveller)return
+ const idle=()=>{if(!traveling&&(progress===0||progress===1))traveller?.compact()}
+ if(window.requestIdleCallback)requestIdleCallback(idle,{timeout:900})
+ else setTimeout(idle,60)
 }
 let revision=0
 async function lightDetail(){
  const active=++revision,phone=narrow()
- if(!traveller||navigator.connection?.saveData||options?.has('cold'))return
- const queue=[0,1,2,3,5,4,6,7,8,9,10,11,12]
+ if(!traveller||saving()||(__TEST__&&options.has('cold')))return
+ const queue=[1,2,3,5,4,6,7,8,9,10,11,12],mobile=settings().lite
+ let turn=Promise.resolve()
+ const current=()=>active===revision&&traveller&&phone===narrow()
  const work=async()=>{
-  while(queue.length&&active===revision&&traveller&&narrow()===phone){
-   const i=queue.shift(),path=keys[+phone][i],img=new Image()
-   img.decoding='async';img.fetchPriority=i===0?'high':'low'
-   img.src=path.startsWith('./')?path:'data:image/webp;base64,'+path
-   try{await img.decode()}catch{continue}
-   if(active!==revision||!traveller||narrow()!==phone)return
-   // Do not change a projector that is already in shot.
-   if(traveling&&(!target||at>(i<2?.87:i<=4?.814:i<=6?.739:.60))){
-    await new Promise(resolve=>{
-     const resume=()=>{if(!traveling){removeEventListener('journey',resume);resolve()}}
-     addEventListener('journey',resume)
-    })
-   }
-   if(!traveller||active!==revision)return
-   traveller.improve(i,img,phone)
-   if(study!==null&&at<1){center();paint(at)}
-   await new Promise(requestAnimationFrame)
+  while(queue.length&&current()){
+   const i=queue.shift()
+   let img
+   try{img=await exposure(keys[+phone][i])}catch{continue}
+   try{
+    if(!current())return
+    // Stagger uploads on phones even when all network requests hit cache.
+    if(mobile)await (turn=turn.then(()=>new Promise(requestAnimationFrame)))
+    else await new Promise(requestAnimationFrame)
+    // Never change an exposure that's already in shot.
+    if(traveling&&(!target||at>(i<2?.87:i<=4?.814:i<=6?.739:.60))){
+     await new Promise(resolve=>{
+      const resume=()=>{if(!traveling){removeEventListener('journey',resume);resolve()}}
+      addEventListener('journey',resume)
+     })
+    }
+    if(!current())return
+    traveller.improve(i,img,phone)
+    if(__TEST__&&study!==null&&at<1){center();paint(at)}
+   }finally{img.close?.()}
   }
  }
- await Promise.all([work(),work(),work()])
- if(active===revision)room.dataset.lighting='full'
+ await Promise.all([work(),work(),mobile?null:work()])
+ if(current()){room.dataset.lighting='full';tidy()}
 }
 function load(){
- if(!capable||reduced.matches||options?.has('cold'))return
+ if(!capable||reduced.matches||(__TEST__&&options.has('cold')))return
  if(!loading)loading=(async()=>{
-  const start=performance.now()
-  view=await connect({keys,desk,onComputer,masks:route.map(entry=>entry[3]),onDetail:prepareDetail,onLight:useLight,onResize:()=>{if(!traveling&&target&&room.dataset.shot!=='paper')view?.draw(...here())},onLost:unavailable,restOnly:!!traveller||pendingFlight||settings().lite})
+  const start=__TEST__?performance.now():0
+  view=await connect({keys,desk,onComputer,masks:route.map(entry=>entry[3]),onDetail:prepareDetail,onLight:useLight,onResize:()=>{if(!traveling&&target&&room.dataset.shot!=='paper'){view?.draw(...here());controls()}},onLost:unavailable,restOnly:!!traveller||pendingFlight||settings().lite})
   if(view.config.width!==innerWidth||view.config.height!==innerHeight)view.size()
+  if(target&&(!saving()||focusDesk))view.warm()
   room.dataset.thread=view.thread
   room.dataset.renderer='webgl'
-  if(measure&&!traveling&&at===0)report.textContent=readyTime+' · '+view.thread+' '+Math.round(performance.now()-start)+' ms'
-  if(!traveling&&target&&at===1){if(room.dataset.shot!=='paper')expose();if(focusDesk)inspect();else hold()}
-  else if(study!==null&&!traveller){center();paint(at)}
+  if(__TEST__&&measure&&!traveling&&at===0)report.textContent=readyTime+' · '+view.thread+' '+Math.round(performance.now()-start)+' ms'
+  if(!traveling&&target&&at===1){if(room.dataset.shot!=='paper')expose();if(focusDesk||progress)inspect();else hold()}
+  else if(__TEST__&&study!==null&&!traveller){center();paint(at)}
  })().catch(unavailable)
  return loading
 }
 function go(entering,immediate=false){
  target=entering
+ if(entering&&(!saving()||focusDesk))view?.warm()
  enter.setAttribute('aria-expanded',String(entering))
  room.setAttribute('aria-hidden',String(!entering))
  document.querySelector('main').inert=entering
@@ -397,6 +436,7 @@ addEventListener('popstate',historyChanged)
 addEventListener('hashchange',historyChanged)
 document.addEventListener('visibilitychange',()=>{
  if(document.hidden){cancelAnimationFrame(frame);return}
+ if(initialized)requestResize()
  if(traveling)ride()
  else if(at===1&&target)settle(true,false)
 })
@@ -408,22 +448,29 @@ addEventListener('pageshow',event=>{
 })
 reduced.addEventListener('change',()=>{
  if(traveling)settle(target)
- else if(focusDesk)inspect()
+ else if(focusDesk||progress)inspect()
  else hold()
  if(!reduced.matches&&!traveller)prepare()
 })
-let resizing=0,settleSize=0
+let resizing=0,settleSize=0,resizeToken=0,lens
 async function resize(){
- if(!initialized)return
- if(traveller){
-  try{await traveller.size(settings())}
-  catch{traveller=null;if(traveling)settle(target,false)}
+ if(!initialized||document.hidden||innerWidth<2||innerHeight<2)return
+ const version=++resizeToken
+ const change=lens!==undefined&&lens!==narrow()
+ lens=narrow()
+ if(change){
+  revision++
+  delete room.dataset.detail
+  delete room.dataset.computer
+  delete room.dataset.illumination
+  delete room.dataset.lighting
+  readyLens=null
  }
- if(traveling){center();return}
- if(study!==null&&at<1){center();paint(at)}
- else if(at===1&&!view)settle(true,false)
- if(target&&at===1){
-  if(!focusDesk)locate()
+ // Size the visible lens and controls first. A separate travel atlas can
+ // arrive later, and a second browser-toolbar resize can supersede it.
+ if(view)view.size(here())
+ if(target&&at===1&&!traveling){
+  if(!focusDesk)controls()
   else if(room.dataset.shot==='paper')paper()
   else if(readyLens!==narrow()){
    cancelAnimationFrame(frame)
@@ -432,9 +479,22 @@ async function resize(){
    if(progress)paper()
   }
  }
- if(view)view.size(here())
+ if(traveller){
+  const swap=traveller.isPhone()!==lens
+  try{await traveller.size(settings())}
+  catch{if(version===resizeToken){traveller=null;if(traveling)settle(target,false)}}
+  if(version!==resizeToken)return
+  if(swap&&traveller){
+   lightDetail()
+   if(pendingDetail)prepareDetail(pendingDetail)
+   if(!focusDesk&&!traveling)view?.sample(elapsed)
+  }
+ }
+ if(traveling){center();return}
+ if(__TEST__&&study!==null&&at<1){center();paint(at)}
+ else if(at===1&&!view)settle(true,false)
 }
-addEventListener('resize',()=>{
+function requestResize(){
  cancelAnimationFrame(resizing)
  clearTimeout(settleSize)
  resizing=requestAnimationFrame(()=>{
@@ -443,14 +503,15 @@ addEventListener('resize',()=>{
    traveller?.fit(innerWidth,innerHeight)
    center()
   }
-  if(wideChange){resize();lightDetail()}
-  else settleSize=setTimeout(resize,130)
+  settleSize=setTimeout(resize,wideChange?75:130)
  })
-})
+}
+addEventListener('resize',requestResize)
 async function prepare(){
+ lens=narrow()
  if(location.hash==='#about'||focusDesk)go(true,true)
  // Never hold up the artwork indefinitely for an optional camera asset.
- pendingFlight=capable&&!reduced.matches&&!options?.has('full')
+ pendingFlight=capable&&!reduced.matches&&!(__TEST__&&options.has('full'))
  const safety=setTimeout(()=>{
   initialized=true
   present('controls')
@@ -473,22 +534,22 @@ async function prepare(){
   traveller=null
  }
  pendingFlight=false
- readyTime=Math.round(performance.now()-startTime)+' ms'
- if(measure)report.textContent=readyTime+' · '+(traveller?'depth':'direct')
+ if(__TEST__)readyTime=Math.round(performance.now()-startTime)+' ms'
+ if(__TEST__&&measure)report.textContent=readyTime+' · '+(traveller?'depth':'direct')
  initialized=true
- if(target&&at===1&&!view&&!traveling&&traveller){center();paint(1)}
+ if(room.dataset.shot!=='paper'&&target&&at===1&&!view&&!traveling&&traveller){center();paint(1)}
  clearTimeout(safety)
  present('controls')
- if(study!==null){
+ if(__TEST__&&study!==null){
   go(true,true)
   cancelAnimationFrame(frame);center();at=clamp(Number(study))
   exit.hidden=true
   if(traveller)paint(at)
  }
  if(pendingDetail)prepareDetail(pendingDetail)
- if(traveller&&!options?.has('cold'))requestAnimationFrame(lightDetail)
- if(options?.has('cold')){room.dataset.renderer=traveller?'dolly':'still';return}
- if(capable&&!reduced.matches&&(target||!navigator.connection?.saveData))requestAnimationFrame(load)
+ if(traveller&&!(__TEST__&&options.has('cold')))requestAnimationFrame(lightDetail)
+ if((__TEST__&&options.has('cold'))){room.dataset.renderer=traveller?'dolly':'still';return}
+ if(capable&&!reduced.matches&&(target||!saving()))requestAnimationFrame(load)
  else room.dataset.renderer='still'
 }
 track.addEventListener('webglcontextlost',event=>{

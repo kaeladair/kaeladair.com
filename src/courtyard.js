@@ -6,7 +6,7 @@ import {aim} from './path'
 import {night} from './night.js'
 import {
  WebGLRenderer,Scene,Mesh,ShaderMaterial,DoubleSide,Matrix4,Vector2,Texture,CanvasTexture,
- LinearFilter,LinearMipmapLinearFilter,SRGBColorSpace,NoColorSpace,SphereGeometry,BackSide,
+ LinearFilter,LinearMipmapLinearFilter,SRGBColorSpace,NoColorSpace,SphereGeometry,BackSide,Sphere,Vector3,
 } from 'three'
 import {createCamera,region} from './geometry'
 import {reflection,waterGLSL,waves} from './water'
@@ -35,7 +35,9 @@ void main(){
  vec3 pos=bendPlant(position,kind,time);
  typeId=kind;
  undeformed=position;wp=pos;diffuse=surface;nrm=normal;
- gl_Position=projectionMatrix*modelViewMatrix*vec4(pos,1.);
+ // Kind is constant per triangle. Clip invisible glass here so opaque
+ // fragments can be rejected by the depth buffer before shading.
+ gl_Position=kind==17. ? vec4(0.,0.,-2.,1.) : projectionMatrix*modelViewMatrix*vec4(pos,1.);
 }
 `
 const frag=`
@@ -82,7 +84,6 @@ ${ambience}
 ${streetGLSL}
 ${district}
 void main(){
- if(abs(typeId-17.)<.25)discard;
  vec3 p=wp;
  vec3 ray=normalize(p-cameraPosition);
  vec3 n=normalize(nrm);
@@ -141,13 +142,20 @@ export async function createCourtyard(canvas,geo,shots,source,initial,peaks){
  const scene=new Scene(),camera=createCamera()
  const time={value:0}
  const crtMap=new CanvasTexture(terminalCanvas());crtMap.minFilter=LinearMipmapLinearFilter
- const mirror=reflection(renderer,geo,textureFor(shots[2][0]),lite)
  const pane=textureFor(shots[2][1])
  renderer.initTexture(pane)
- geo.computeBoundingSphere()
- const rail=await railVisibility(geo)
+ // Culling and draw sorting use the same world bound in both lenses.
+ // A standalone file can also compute it locally without the build step.
+ if(typeof __COURT_BOUND__!=='undefined'){
+  const [x,y,z,r]=__COURT_BOUND__
+  geo.boundingSphere=new Sphere(new Vector3(x,y,z),r)
+ }else geo.computeBoundingSphere()
+ if(initial.restOnly)geo.attributes.surface.onUpload(function(){this.array=null})
+ const rail=await railVisibility(geo,initial.restOnly)
+ const mirror=reflection(renderer,geo,textureFor(shots[2][0]),lite,rail.mirror())
  const uniforms={...projectedUniforms,mirrorTex:{value:mirror.texture},crtMap:{value:crtMap},time,reflectionMatrix:{value:mirror.matrix},glassLight:{value:pane},bakeSize:{value:new Vector2()},screenHeight:{value:720},
-  monitor:{value:0},profileMap:{value:null},profileSeconds:{value:-1}}
+  monitor:{value:0},profileMap:{value:null},profileSeconds:{value:-1},
+  depthCrop0:{value:[1,1]},depthCrop1:{value:[1,1]}}
  const mat=new ShaderMaterial({uniforms,side:DoubleSide,vertexShader:vert,fragmentShader:frag})
  // The compact indoor visibility mesh omits the distant albedo attribute.
  mat.defaultAttributeValues.surface=[.26,.23,.2]
@@ -175,15 +183,42 @@ export async function createCourtyard(canvas,geo,shots,source,initial,peaks){
  }))
  sky.renderOrder=-10;sky.frustumCulled=false
  scene.add(sky)
- let fit,screenHeight=720,rest,track=null
+ let fit,screenHeight=720,rest,track=null,pending=null
+ function beginMonitor(data,phone){
+  phone=!!phone
+  if(fit?.phone!==phone||!data?.ranges)throw Error('Monitor view changed')
+  pending?.cancel()
+  const next=monitorTrack(renderer,projected.prepare(phone)[0],data,phone)
+  function cancel(){
+   if(pending!==batch)return
+   pending=null
+   next.dispose()
+  }
+  function add(i,bitmap){
+   if(pending!==batch)throw Error('Monitor upload cancelled')
+   try{next.add(i,bitmap)}catch(error){cancel();throw error}
+  }
+  function finish(){
+   if(pending!==batch)return false
+   try{
+    if(fit.phone!==phone||!next.finish()){cancel();return false}
+    if(!uniforms.profileMap.value)uniforms.profileMap.value=profileTexture(renderer)
+    track?.dispose()
+    track=next
+    pending=null
+    return true
+   }catch(error){cancel();throw error}
+  }
+  const batch={add,finish,cancel,phone}
+  pending=batch
+  return batch
+ }
  function prepareMonitor(data,pictures,phone){
   if(!fit||fit.phone!==!!phone)return false
-  if(!data?.ranges||pictures?.length!==8||pictures.some(img=>!img?.width||!img.height))throw Error('Incomplete monitor track')
-  if(!uniforms.profileMap.value)uniforms.profileMap.value=profileTexture(renderer)
-  track?.dispose()
-  track=null
-  track=monitorTrack(renderer,projected.prepare(!!phone)[0],data,pictures,!!phone)
-  return true
+  if(pictures?.length!==8)throw Error('Incomplete monitor track')
+  const batch=beginMonitor(data,phone)
+  for(let i=0;i<8;i++)batch.add(i,pictures[i])
+  return batch.finish()
  }
  function size(options){
   const {width,height}=options
@@ -194,6 +229,7 @@ export async function createCourtyard(canvas,geo,shots,source,initial,peaks){
   uniforms.bakeSize.value.set(w,h)
   const next=frameFit(width,height)
   if(!shots[+next.phone])return
+  if(pending&&pending.phone!==next.phone)pending.cancel()
   if(track&&track.phone!==next.phone){
    track.dispose()
    track=null
@@ -216,18 +252,20 @@ export async function createCourtyard(canvas,geo,shots,source,initial,peaks){
   time.value=seconds
   const {a,phone,film}=fit
   const u=d===0&&track&&travel?.monitor>0?Math.min(1,travel.monitor):0
+  // Once inside, most sky fragments can be skipped using the depth buffer.
+  sky.renderOrder=d===0?10:-10
   if(u){
    structure.geometry=track.draw(camera,uniforms,a,u,travel.profileSeconds??-1)
    // The last visible pool vertices leave the frame before key one.
-   if(u<.125)mirror.update(camera,u)
+   if(u<.125)mirror.update(camera,u,true)
   }else{
    uniforms.monitor.value=0
    frameCamera(camera,d,phone,a,film)
    if(travel?.drift)aim(camera,travel.drift,d)
    structure.geometry=d===0?rest:rail.moving(d,phone)
-   mirror.update(camera,d)
    projected.update(d,phone,uniforms)
   }
+  if(!u)mirror.update(camera,d)
   uniforms.screenHeight.value=Math.min(screenHeight,1160)
   if(city)city.visible=d>3.4
   vehicles?.update(seconds,d)
@@ -238,10 +276,10 @@ export async function createCourtyard(canvas,geo,shots,source,initial,peaks){
  }
  size(initial)
  if(initial.restOnly&&fit)draw(0)
- if(!fit||initial.restOnly)return {draw,size,renderer,scene,camera,structure,prepareMonitor}
+ if(!fit||initial.restOnly)return {draw,size,renderer,scene,camera,structure,beginMonitor,prepareMonitor}
  draw(0)
  const middle={x:initial.width/2,y:initial.height/2}
  draw(0,60,{motion:.04,zoom:13,mark:middle,rect:{left:0,top:0,width:initial.width,height:initial.height}})
  draw(0)
- return {draw,size,renderer,scene,camera,structure,prepareMonitor}
+ return {draw,size,renderer,scene,camera,structure,beginMonitor,prepareMonitor}
 }

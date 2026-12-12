@@ -92,7 +92,7 @@ function zBuffer(gl){
  gl.drawBuffers([gl.NONE]);gl.readBuffer(gl.NONE)
  gl.bindFramebuffer(F,null)
  let w=0,h=0
- return {image,i:-1,band:-1,bind(width,height){
+ return {image,i:-1,bind(width,height){
   if(w!==width||h!==height){
    gl.bindTexture(T,image)
    gl.texImage2D(T,0,gl.DEPTH_COMPONENT24,width,height,0,gl.DEPTH_COMPONENT,gl.UNSIGNED_INT,null)
@@ -105,12 +105,13 @@ function zBuffer(gl){
 export function precisionPass(gl,program){
  const onlyZ=program(gl,position,depth),light=program(gl,original,material)
  let vao,xyz,faces,segments,phone,calibration
- const memory=[zBuffer(gl),zBuffer(gl),zBuffer(gl)]
+ const memory=[],camera=new Float32Array(16)
  function clear(){
   if(!vao)return
   gl.deleteVertexArray(vao);gl.deleteBuffer(xyz);gl.deleteBuffer(faces)
   vao=segments=null
-  for(const ref of memory)ref.i=-1
+  for(const ref of memory)ref?.free()
+  memory.length=0
  }
  function setup(data){
   clear()
@@ -136,7 +137,10 @@ export function precisionPass(gl,program){
   gl.drawElements(gl.TRIANGLES,length,gl.UNSIGNED_INT,start*4)
  }
  function depthFor(i,band){
-  const slot=memory[i===0?2:i&1]
+  // The room projector only needs a third shadow map if it is used
+  // alongside two different keys. Never allocate it on the far approach.
+  const key=i===0?2:i&1
+  const slot=memory[key]??=zBuffer(gl)
   if(slot.i===i)return slot.image
   const factor=distances[i]>8?.5:1
   slot.bind((phone?(i===0?650:800):1600)*factor,(phone?1408:1200)*factor)
@@ -144,11 +148,11 @@ export function precisionPass(gl,program){
   onlyZ.start()
   onlyZ.matrix('camera',calibration[i].matrix)
   renderBand(band)
-  slot.i=i;slot.band=band
+  slot.i=i
   return slot.image
  }
- function draw(target,view,i,fraction,d,portrait,textureInfo,room){
-  if(!segments||portrait!==phone||d>=25)return 0
+ function draw(target,view,i,fraction,d,tiles,room){
+  if(!segments||d>=25)return 0
   const band=d<=4?0:d<=14?1:2
   gl.bindVertexArray(vao)
   const first=depthFor(i,band),second=depthFor(i+1,band)
@@ -159,7 +163,7 @@ export function precisionPass(gl,program){
   gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT)
   light.start()
   light.texture('firstMask',4,first);light.texture('secondMask',5,second)
-  const a=textureInfo(i),b=textureInfo(i+1)
+  const a=tiles[i],b=tiles[i+1]
   light.texture('first',0,a.image);light.texture('second',1,b.image)
   light.rect('firstRect',...a.box);light.rect('secondRect',...b.box)
   light.matrix('firstView',calibration[i].matrix)
@@ -171,9 +175,10 @@ export function precisionPass(gl,program){
   light.pair('crop',room?.x||1,room?.y||1)
   light.set('settled',settled)
   light.set('d',d)
-  light.matrix('camera',reproject(view,world))
+  light.matrix('camera',reproject(view,world,camera))
   light.set('delta',smooth(fraction))
   renderBand(band)
+  target.end()
   gl.bindVertexArray(null)
   return 1-smooth((d-12)/13)
  }

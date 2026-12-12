@@ -1,6 +1,6 @@
 // The shader still receives the original vertices and normals. A distance
 // change selects immutable draw ranges, with no per-frame buffer updates.
-import {config,restBits,labels} from './railData.js'
+import * as archive from './railData.js'
 
 async function decode(text){
  const raw=atob(text),packed=new Uint8Array(raw.length)
@@ -8,7 +8,7 @@ async function decode(text){
  const stream=new Blob([packed]).stream().pipeThrough(new DecompressionStream('gzip'))
  return new Uint8Array(await new Response(stream).arrayBuffer())
 }
-function matches(geometry){
+function matches(geometry,config){
  const f=geometry.index.array,p=geometry.attributes.position.array
  if(f.length!==3*config.n||p.length!==3*config.nv)return false
  const words=new Int32Array(p.buffer,p.byteOffset,p.length)
@@ -38,13 +38,34 @@ function restIndex(geo,mask,count){
   }
  }
  if(j!==count*3)throw Error('Rest index mismatch')
- return view(geo,new geo.index.constructor(out,1),[[0,j]])
+ // This private index has a single owner. Neither shader nor monitor
+ // remapping uses its CPU copy after upload.
+ const index=new geo.index.constructor(out,1)
+ index.onUpload(function(){this.array=null})
+ return view(geo,index,[[0,j]])
 }
-export async function railVisibility(geo){
+export async function railVisibility(geo,restOnly=false){
+ const fixed=geo.userData?.fixed
+ if(fixed){
+  if(!restOnly)throw Error('A free travel path requires the full courtyard')
+  const get=({bits,size})=>restIndex(geo,bits,size)
+  return {valid:true,rest:phone=>get(fixed[+phone]),mirror:()=>get(fixed[2])}
+ }
+ // The travelling scene's extra mask tables belong to the direct-camera
+ // fallback. Keep them separate from the usual fixed-camera worker.
+ const {config,restBits,labels}=typeof __RAIL_TABLE__==='undefined'?archive:
+  await fetch(new URL(__RAIL_TABLE__,typeof document==='undefined'?new URL('../',location.href):document.baseURI)).then(r=>r.json())
  const full=view(geo,geo.index,[[0,geo.index.count]])
- const fallback={moving:()=>full,rest:()=>full,valid:false}
- if(!matches(geo))return fallback
- const [groups,landscape,portrait]=await Promise.all([decode(labels),...restBits.map(decode)])
+ const fallback={moving:()=>full,rest:()=>full,mirror:()=>null,valid:false}
+ // Optional third mask spans both rest poses and the first CRT segment.
+ // Original two-mask builds continue to use the full reflection region.
+ const mirror=bits=>bits&&bits.length===Math.ceil(config.n/8)&&config.mirror?restIndex(geo,bits,config.mirror):null
+ if(restOnly&&geo.index.count===config.n*3&&geo.attributes.position.count===config.nv){
+  const bits=await Promise.all(restBits.map(decode))
+  return {valid:true,rest:phone=>restIndex(geo,bits[+phone],config.rest[+phone]),mirror:()=>mirror(bits[2]),moving:()=>full}
+ }
+ if(!matches(geo,config))return fallback
+ const [groups,landscape,portrait,reflected]=await Promise.all([decode(labels),...restBits.map(decode)])
  if(groups.length!==config.n||landscape.length!==Math.ceil(config.n/8)||portrait.length!==landscape.length)return fallback
  const positions=new Uint32Array(config.counts.length)
  let length=0
@@ -66,6 +87,7 @@ export async function railVisibility(geo){
  return {
   valid:true,
   rest(phone){return restIndex(geo,bits[+phone],config.rest[+phone])},
+  mirror:()=>mirror(reflected),
   moving(d,phone){
    const b=config.bounds
    let i=0

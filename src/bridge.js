@@ -1,19 +1,19 @@
 // A worker owns the 3D context. The DOM only sends camera positions, with
 // one pending frame at most so a slower GPU never builds up a playback queue.
 export function settings(){
- return {width:innerWidth,height:innerHeight,dpr:window.devicePixelRatio||1,
-   restOnly:matchMedia('(pointer:coarse)').matches||innerWidth<700||(__TEST__&&new URLSearchParams(location.search).has('lite')),
-   lite:matchMedia('(pointer:coarse)').matches||innerWidth<700||(__TEST__&&new URLSearchParams(location.search).has('lite'))}
+ const lite=matchMedia('(pointer:coarse)').matches||innerWidth<700||(__TEST__&&new URLSearchParams(location.search).has('lite'))
+ return {width:innerWidth,height:innerHeight,dpr:window.devicePixelRatio||1,restOnly:lite,lite}
 }
 const get=id=>document.getElementById(id)
 function onDeck(){
  return !document.hidden&&window.inRoom&&!document.body.classList.contains('riding')
 }
-function awaitDeck(){
- if(onDeck())return Promise.resolve()
+function awaitDeck(intent=false){
+ const ready=()=>intent?document.body.classList.contains('entered'):onDeck()
+ if(ready())return Promise.resolve()
  return new Promise(resolve=>{
   function sync(){
-   if(!onDeck())return
+   if(!ready())return
    removeEventListener('journey',sync)
    document.removeEventListener('visibilitychange',sync)
    resolve()
@@ -31,9 +31,12 @@ export async function connect({keys,masks,onResize,onLost,restOnly,onDetail,onLi
  const mesh=get('geometry')
  const image=get('city')
  const absolute=data=>data.startsWith('./')?new URL(data,document.baseURI).href:'data:image/webp;base64,'+data
- const geometry=mesh.dataset.src?new URL(mesh.dataset.src,document.baseURI).href:Uint8Array.from(atob(mesh.textContent),v=>v.charCodeAt(0))
- const maskSources=masks.map(data=>data.startsWith('./')?new URL(data,document.baseURI).href:'data:application/octet-stream;base64,'+data)
- const monitors=desk.map(group=>group.map((item,k)=>k<8?absolute(item):item.startsWith('./')?new URL(item,document.baseURI).href:'data:application/octet-stream;base64,'+item))
+ const fixed=restOnly&&mesh.dataset.fixed&&JSON.parse(mesh.dataset.fixed)
+ const geometry=mesh.dataset.src?new URL(fixed?fixed[0]:mesh.dataset.src,document.baseURI).href:Uint8Array.from(atob(mesh.textContent),v=>v.charCodeAt(0))
+ const bytes=data=>data.startsWith('./')?new URL(data,document.baseURI).href:'data:application/octet-stream;base64,'+data
+ const groups=(list,count)=>list.map(group=>group.map((value,k)=>k<count?absolute(value):bytes(value)))
+ const maskSources=(fixed?fixed.slice(1,3):masks).map(bytes),monitors=groups(desk,8)
+ if(fixed)monitors.forEach((m,i)=>m[8]=bytes(fixed[3+i]))
  const params={geometry,maskSources,monitors,keys:keys.map((list,i)=>(restOnly&&i<2?list.slice(0,1):list).map(absolute)),city:image.src,peaks:restOnly?'':get('lamps').textContent,config:{...settings(),restOnly}}
  let canvas=get('court')
  const canOffload=typeof Worker==='function'&&typeof canvas.transferControlToOffscreen==='function'&&typeof OffscreenCanvas==='function'
@@ -43,10 +46,11 @@ export async function connect({keys,masks,onResize,onLost,restOnly,onDetail,onLi
    worker=new Worker(link,{name:'Courtyard'})
    const offscreen=canvas.transferControlToOffscreen()
    const client=await new Promise((resolve,reject)=>{
-    let queued=null,busy=false,started=false
+    let queued=null,busy=false,started=false,painted
     function draw(...args){
      if(busy){queued=args;return}
      busy=true
+     if(args.length===4)painted=args.pop()
      worker.postMessage({action:'frame',args})
     }
     const size=pose=>worker.postMessage({action:'size',config:settings(),pose})
@@ -55,9 +59,10 @@ export async function connect({keys,masks,onResize,onLost,restOnly,onDetail,onLi
     worker.onmessage=({data})=>{
      if(data.type==='computer'){onComputer(data.phone,data.ok,data.error)}else if(data.type==='light'){onLight(data.img)}else if(data.type==='detail'){onDetail?.(data.mesh)}else if(data.type==='prepared'){
       worker.postMessage({action:'build'})
-     }else if(data.type==='ready'){started=true;resolve({draw,size,sample:seconds=>worker.postMessage({action:'sample',seconds}),thread:'worker',config:params.config})}
+     }else if(data.type==='ready'){started=true;resolve({draw,size,warm:()=>worker.postMessage({action:'warm'}),sample:seconds=>worker.postMessage({action:'sample',seconds}),thread:'worker',config:params.config})}
      else if(data.type==='drew'){
       busy=false
+      const done=painted;painted=null;done?.()
       if(queued){let args=queued;queued=null;if(!restOnly||onDeck())draw(...args)}
      }else if(data.type==='sized')onResize()
      else fail(new Error(data.error||'Rendering interrupted'))
@@ -74,7 +79,16 @@ export async function connect({keys,masks,onResize,onLost,restOnly,onDetail,onLi
   }
  }
  // Via the same engine, support browsers without offscreen WebGL.
- if(params.config.lite&&restOnly)await awaitDeck()
+ if(params.config.lite&&restOnly){
+  // On older mobile WebKit just fetch compressed bytes during the ride.
+  // Parsing and all WebGL work still wait until the camera reaches the pool.
+  await awaitDeck(true)
+  const external=typeof geometry==='string'&&!navigator.connection?.saveData
+  const bytes=external&&fetch(geometry,{priority:'low'}).then(r=>r.ok?r.arrayBuffer():null).catch(()=>null)
+  await awaitDeck()
+  const data=await bytes
+  if(data)params.geometry=new Uint8Array(data)
+ }
  if(!window.CourtyardEngine)await new Promise((resolve,reject)=>{
   const tag=document.createElement('script')
   tag.onload=resolve;tag.onerror=reject;tag.src=link
@@ -92,10 +106,11 @@ export async function connect({keys,masks,onResize,onLost,restOnly,onDetail,onLi
     pending=null
     view.draw(...args)
     await view.presented()
+    args[3]?.()
     args=restOnly&&!onDeck()?null:pending
    }while(args)
   }catch(error){onLost(error)}
   finally{drawing=false}
  }
- return {draw,sample:view.sample,size:pose=>view.resize(settings(),pose).then(onResize).catch(onLost),thread:'main',config:params.config}
+ return {draw,warm:view.warm,sample:view.sample,size:pose=>view.resize(settings(),pose).then(onResize).catch(onLost),thread:'main',config:params.config}
 }
