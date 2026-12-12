@@ -1,78 +1,6 @@
 import {night} from './night.js'
 import {district} from './district.js'
 
-// Project a grid of measured XYZ surface points from a Cycles light bake.
-// The same triangles run in either direction, including during a reversal.
-export const terrainVertex=`#version 300 es
-precision highp float;
-uniform mat4 projector;
-uniform vec2 grid;
-layout(location=0) in float depthCode;
-out vec2 uvZ;
-out float z0;
-void main(){
- float i=float(gl_VertexID);
- vec2 pos=vec2(mod(i,grid.x),floor(i/grid.x))/(grid-1.);
- z0=depthCode>65534.?1600.:exp2(depthCode/4096.-4.);
- uvZ=pos*z0;
- gl_Position=projector*vec4(vec3(2.*pos-1.,1.)*z0,1.);
- gl_Position.z=min(gl_Position.z,.999969*gl_Position.w);
-}`
-export const terrainFragment=`#version 300 es
-precision highp float;
-uniform sampler2D sheet;
-uniform vec2 corner,span,texel,grid;
-uniform float influence,clock,d;
-uniform vec2 pixelSize;
-uniform mat4 skyRays;
-${night}
-in vec2 uvZ;
-in float z0;
-out vec4 outColor;
-void main(){
- vec2 pos=uvZ/z0;
- vec2 uv=vec2(pos.x,1.-pos.y);
- vec2 tile=corner+clamp(uv*span,.52*texel,span-.52*texel);
- vec2 edge=min(uv,1.-uv);
- float stretch=fwidth(z0)/max(z0,.04);
- vec2 dx=dFdx(pos),dy=dFdy(pos);
- float det=dx.x*dy.y-dx.y*dy.x;
- float folded=1.-step(.0,det);
- float ok=1.-influence*max(folded,smoothstep(.018,.21,stretch));
- // Recover depth change in the source image at disocclusions, where
- // the projected motion can disguise the true slope of an edge.
- float badEdge=0.;
- if(grid.x>=150.){
-  float invZ=1./max(.035,z0);
-  vec2 dq=vec2(dFdx(invZ),dFdy(invZ));
-  vec2 jump=abs(vec2(dq.x*dy.y-dq.y*dx.y,dq.y*dx.x-dq.x*dy.x));
-  jump*=z0/(max(1e-12,abs(det))*(grid-1.));
-  badEdge=smoothstep(.045,.135,max(jump.x,jump.y));
- }
- float confidence=max(.004,(.015+.985*ok)*(1.-.97*influence*badEdge));
- float margin=smoothstep(0.,.026,min(edge.x,edge.y));
- vec4 capture=texture(sheet,tile);
- vec3 light=capture.rgb;
- // Restore fine texture softly as the shutter time shortens. Limit the
- // correction at high-contrast edges (lamps, window frames and palm tips).
- if(d<13.&&capture.a>.98){
-  vec3 around=texture(sheet,tile+vec2(texel.x,0.)).rgb+texture(sheet,tile-vec2(texel.x,0.)).rgb+
-              texture(sheet,tile+vec2(0.,texel.y)).rgb+texture(sheet,tile-vec2(0.,texel.y)).rgb;
-  float acutance=mix(.1,.36,smoothstep(0.,.22,d))*(1.-smoothstep(2.,13.,d));
-  light+=acutance*clamp(light-around*.25,vec3(-.093),vec3(.13));
- }
- if(capture.a<.999){
-  vec2 xy=gl_FragCoord.xy*pixelSize;
-  vec3 ray=(skyRays*vec4(xy*2.-1.,1.,0.)).xyz;
-  float width=length(skyRays[1].xyz)*2.*pixelSize.y/length(ray);
-  vec3 sky=nightSky(normalize(ray),clock,d,width);
-  vec2 q=xy-.5;
-  sky/=mix(vec3(.994,1.003,1.034)*(1.028-.35*dot(q,q)),vec3(1.),smoothstep(20.,400.,d));
-  light=mix(sky,light,capture.a);
- }
- // Give the adjacent key more weight at grazing angles or a depth edge.
- outColor=vec4(light,(.01+.99*margin)*confidence);
-}`
 export const fullScreen=`#version 300 es
 out vec2 xy;
 void main(){
@@ -82,10 +10,11 @@ void main(){
 export const composite=`#version 300 es
 precision highp float;
 in vec2 xy;
-uniform sampler2D firstKey,nextKey,plate,exactKey;
-uniform float exactAmount;
-uniform float d,between,exposure,aperture,zoom,entry;
-uniform vec2 origin,scale,drift;
+uniform sampler2D plate,exactKey;
+uniform float d,aperture,zoom,entry,clock;
+uniform vec2 pixelSize;
+${night}
+uniform vec2 origin,scale;
 uniform mat4 rayFrame,homeView;
 uniform float ground;
 uniform vec3 eye;
@@ -109,18 +38,23 @@ vec3 directionalLights(vec3 v,vec3 ground){
  float air=(1.-smoothstep(650.,2050.,dist))*(1.-smoothstep(-.055,-.018,v.z));
  return ground+tint*radiance*air*.78;
 }
-vec3 pairedLight(vec2 st,out float weight){
- vec4 a=textureLod(firstKey,st,0.),b=textureLod(nextKey,st,0.);
- float left=a.a*(1.-between),right=b.a*between;
- weight=left+right;
- if(weight<.002&&d<=66.)return vec3(.02,.03,.045);
- return sqrt((a.rgb*a.rgb*left+b.rgb*b.rgb*right)/max(.00001,weight));
-}
 vec3 corridor(vec2 st){
- float weight=0.;
- vec3 color=vec3(0.);
- if(d<673.)color=pairedLight(st,weight);
- if(d>66.){
+ vec4 surface=vec4(0.);
+ if(d<340.)surface=textureLod(exactKey,st,0.);
+ vec3 color=surface.rgb;
+ if(surface.a<.999&&d<340.){
+  vec3 ray=(rayFrame*vec4(st*2.-1.,1.,0.)).xyz;
+  float width=length(rayFrame[1].xyz)*2.*pixelSize.y/length(ray);
+  vec3 dir=normalize(ray);
+  // Tiny openings below the built horizon reveal unlit ground.
+  vec3 sky=mix(vec3(.018,.025,.036),nightSky(dir,clock,d,width),smoothstep(-.065,-.012,dir.z));
+  vec2 q=st-.5;
+  sky/=mix(vec3(.994,1.003,1.034)*(1.028-.35*dot(q,q)),vec3(1.),smoothstep(20.,400.,d));
+  color=mix(sky,color,surface.a);
+ }
+ // During the optical handoff the photographed lights cover every
+ // fragment. The calibrated top ray remains well below the horizon.
+ if(d>66.&&zoom>entry){
   vec3 dir=normalize((rayFrame*vec4(st*2.-1.,1.,0.)).xyz);
   float horizon=1.-smoothstep(-.092,-.012,dir.z);
   float reach=(eye.z+.122)/max(.0007,-dir.z);
@@ -128,7 +62,7 @@ vec3 corridor(vec2 st){
   float radius=length(hit);
   vec3 sky=mix(vec3(.039,.057,.086),vec3(.017,.022,.037),smoothstep(.02,.58,dir.z));
   vec3 paving=outerCity(eye,dir,sky);
-  float fill=smoothstep(.005,.8,weight)*(1.-smoothstep(315.,673.,d));
+  float fill=1.-smoothstep(145.,340.,d);
   float districtAmount=smoothstep(116.,347.,radius);
   float local=fill*(1.-districtAmount);
   vec3 road=directionalLights(dir,paving);
@@ -158,27 +92,7 @@ vec3 corridor(vec2 st){
 void main(){
  vec2 q=xy-.5;
  float grain=rnd(gl_FragCoord.xy);
- vec4 detail=vec4(0.);
- if(exactAmount>0.)detail=texture(exactKey,xy);
- float coverage=detail.a*exactAmount;
- vec3 c=detail.rgb;
- // An opaque full-resolution fragment completely replaces the radial
- // exposure. Still integrate all five samples at holes and soft edges.
- if(coverage<1.){
-  c=corridor(xy);
-  if(exposure>.001&&d<66.){
-   vec2 slope=(q-drift)*exposure*(1.-smoothstep(44.,66.,d));
-   vec3 sum=c*c;
-   for(int j=0;j<4;j++){
-    vec2 p=xy+slope*((float(j)+grain)*.25-.5);
-    float weight;
-    vec3 side=pairedLight(p,weight);
-    sum+=side*side;
-   }
-   c=sqrt(sum*.2);
-  }
-  c=mix(c,detail.rgb,coverage);
- }
+ vec3 c=corridor(xy);
  c*=mix(vec3(.994,1.003,1.034)*(1.028-.35*dot(q,q)),vec3(1.),smoothstep(20.,400.,d));
  pixel=vec4(max(vec3(.003,.005,.008),c+(grain-.5)*.011),1.);
 }`

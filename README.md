@@ -21,6 +21,7 @@ Open [localhost](http://127.0.0.1:8000/). The output goes to `public/`. Pushing 
 
 - The overlook uses layered artwork, canvas lighting, moving planes and wind-driven grass. It stays visible while the 3D resources load.
 - The camera follows one path into a Three.js scene. A second camera frames the same geometry for phones. Baked Cycles lighting is projected onto the visible surfaces using depth maps for each camera position.
+- For an immediate first tap, a small 3D model and 17 procedural palms follow the same camera path and wind field as the full detail view. A single geometry pass tests visibility against the two nearest lighting views. The camera keeps the same model throughout the visible approach.
 - Both camera stops are fixed. At build time, the site collects only the faces needed for both lenses, the approach, the CRT and the pool reflection. The browser loads this smaller mesh on the normal path. The full mesh supports the fallback camera.
 - The sky draws after solid geometry at rest. The desk uploads one image at a time, and the skyline pauses while indoors.
 - If a travel image is late, the optical zoom eases forward until the streets are ready. The remaining camera move keeps its normal speed. On phones without offscreen WebGL the renderer pauses setup work during the return trip.

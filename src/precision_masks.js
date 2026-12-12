@@ -9,7 +9,7 @@ function fingerprint(positions,indices){
  for(let i=0;i<words.length;i+=61)signature=Math.imul(signature^words[i],16777619)
  return signature>>>0
 }
-export async function precisionMesh(positions,indices,phone,data,checkpoint){
+export async function precisionMesh(positions,indices,phone,data,checkpoint,materials){
  if(!data?.byteLength)reject()
  let mask=data instanceof Uint8Array?data:new Uint8Array(data)
  if(mask[0]===31&&mask[1]===139){
@@ -35,6 +35,7 @@ export async function precisionMesh(positions,indices,phone,data,checkpoint){
  const ranges=[[0,offset[2]],[offset[1],offset[4]-offset[1]],
   [offset[3],offset[6]-offset[3]],[offset[5],offset[7]-offset[5]]]
  const points=new Float32Array(3*verts),faces=new Uint32Array(offset[7])
+ const kinds=new Uint8Array(verts)
  const remap=new Uint32Array(positions.length/3)
  let v=0
  function vertex(i){
@@ -42,6 +43,7 @@ export async function precisionMesh(positions,indices,phone,data,checkpoint){
   if(old)return old-1
   const j=3*i,k=3*v
   points[k]=positions[j];points[k+1]=positions[j+1];points[k+2]=positions[j+2]
+  if(materials)kinds[v]=materials[i]
   remap[i]=v+1
   return v++
  }
@@ -63,5 +65,5 @@ export async function precisionMesh(positions,indices,phone,data,checkpoint){
  }
  if(v!==verts)reject()
  for(let i=0;i<7;i++)if(cursor[i]!==offset[i+1])reject()
- return {positions:points,indices:faces,ranges}
+ return {positions:points,indices:faces,kinds,ranges}
 }

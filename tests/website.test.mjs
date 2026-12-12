@@ -98,8 +98,6 @@ test('the compact and detailed cameras have the same optical coordinates',()=>{
 })
 
 import {measureKey,travelLens,reproject} from '../src/camera.js'
-import {unpackRange} from '../src/unpack_range.js'
-import {gunzipSync} from 'node:zlib'
 import {viewMatrix} from '../src/flight.js'
 test('startup lens agrees with Three.js on both curves',()=>{
  for(const [w,h] of [[320,568],[390,844],[768,1024],[1280,720],[2560,1600],[3440,1440]]){
@@ -117,20 +115,21 @@ test('startup lens agrees with Three.js on both curves',()=>{
   }
  }
 })
-test('compact route, startup and depth budget',async()=>{
+test('both startup routes use the solid proxy and stay within the download budgets',async()=>{
  const route=JSON.parse(page.match(/id="route" type="application\/json">([^<]+)</)[1])
- for(const [i,p] of route.entries()){
-  const [sheet,mesh,still]=await Promise.all(p.map(url=>readFile('public/'+url.split('?')[0])))
-  assert.ok(mesh.length+sheet.length+still.length<(i?460000:825000))
-  const raw=gunzipSync(mesh)
-  const z=unpackRange(raw,!!i)
-  assert.equal(z.length,(i?113*201:193*145)*distances.length)
-  // No rooftop can approach the camera on either path at the eighth key.
-  const stride=z.length/distances.length
-  const closest=Math.min(...z.subarray(stride*7,stride*8))
-  assert.ok(2**(closest/4096-4)>1,'near obstruction at 8 m')
+ assert.equal(route.length,2)
+ assert.ok(!page.includes('>ROUTE<'))
+ const excess=[]
+ for(const [i,urls] of route.entries()){
+  const prefix='./assets/'+'wn'[i]
+  const paths=urls.map(url=>url.split('?')[0])
+  assert.deepEqual(paths,['.dolly.webp','.proxy.gz','.rest.webp','.visibility.gz'].map(end=>prefix+end))
+  // The first three files are preloaded. The full visibility mask is fetched later.
+  const files=await Promise.all(paths.slice(0,3).map(path=>readFile('public/'+path)))
+  const bytes=files.reduce((n,file)=>n+file.length,0),limit=i?460000:825000
+  if(bytes>=limit)excess.push((i?'portrait':'landscape')+' '+bytes+' B must be below '+limit+' B')
  }
  const bundle=await readFile('public/assets/courtyard.js')
- assert.ok(bundle.length<48000)
- assert.ok(!page.includes('>ROUTE<'))
+ if(bundle.length>=48000)excess.push('courtyard.js '+bundle.length+' B must be below 48000 B')
+ assert.equal(excess.length,0,excess.join(', '))
 })

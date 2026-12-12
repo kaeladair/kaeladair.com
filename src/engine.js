@@ -64,7 +64,7 @@ export async function engine({canvas,config,keys,city,geometry,peaks,beforeBuild
  function detail(geo,settings){
   const phone=!!narrow(settings),id=lensVersion
   const active=()=>id===lensVersion
-  coverage(phone).then(bytes=>active()&&precisionMesh(geo.attributes.position.array,geo.index.array,phone,bytes,checkpoint))
+  coverage(phone).then(bytes=>active()&&precisionMesh(geo.attributes.position.array,geo.index.array,phone,bytes,checkpoint,geo.attributes.kind.array))
     .then(data=>{if(data&&active())onDetail?.({...data,phone})}).catch(()=>{})
  }
  if(onDetail)geometryRequest.then(geo=>detail(geo,config)).catch(()=>{})
@@ -86,30 +86,43 @@ export async function engine({canvas,config,keys,city,geometry,peaks,beforeBuild
  const gl=view.renderer.getContext()
  const attributes=geo.attributes
  const positions=attributes.position.array,indices=geo.index.array,kind=attributes.kind.array
- let deskId=-1,requested=false,hot=-1
+ let deskId=-1,requested=false,hot=-1,downloads
+ // An About tap can start requests for the desk. Keep them compressed
+ // until the camera stops. The renderer takes ownership on warm().
+ function preload(){
+  const lens=narrow(current)
+  if(!monitors||!onComputer||deskId===lens||downloads?.lens===lens)return
+  const parts=monitors[lens]
+  const ready=Promise.all([model(parts[8]),Promise.all(parts.slice(0,8).map(compressed))])
+  downloads={lens,ready}
+  ready.catch(()=>{if(downloads?.ready===ready)downloads=null})
+ }
  const describe=e=>String(e?.message??e).slice(0,220)
  async function warm(){
   requested=true
   const lens=narrow(current)
   if(!pictures[lens]||!monitors||!onComputer)return
   if(deskId===lens)return
+  preload()
+  const {ready}=downloads
+  downloads=null
   const version=++generation
   deskId=lens
-  const parts=monitors[lens]
   const active=()=>version===generation&&narrow(current)===lens
   let batch
   try{
-   // Download concurrently, but never retain multiple decoded desk images.
-   const [data,files]=await Promise.all([
-    model(parts[8]).then(bytes=>monitorMesh(positions,indices,kind,attributes.normal.array,!!lens,bytes,checkpoint)),
-    Promise.all(parts.slice(0,8).map(compressed))
-   ])
-   if(checkpoint)await beforeBuild()
+   const [bytes,files]=await ready
+   if(!active())return
+   const data=await monitorMesh(positions,indices,kind,attributes.normal.array,!!lens,bytes,checkpoint)
+   const gate=current.lite&&config.restOnly&&beforeBuild
+   if(gate)await gate()
    if(!active())return
    batch=view.beginMonitor(data,!!lens)
    for(let i=0;i<files.length;i++){
     const bitmap=await decode(files[i])
     try{
+     // Home can be tapped during the previous decode.
+     if(gate)await gate()
      if(!active())return
      batch.add(i,bitmap)
     }finally{bitmap.close?.()}
@@ -191,29 +204,31 @@ export async function engine({canvas,config,keys,city,geometry,peaks,beforeBuild
   })
  }
  await presented()
- return {resize,draw:view.draw,presented,sample,warm}
+ return {resize,draw:view.draw,presented,sample,preload,warm}
 }
 if(onWorker){
- let view,resumeBuild
+ let view,resumeBuild,gate
  self.onmessage=async({data})=>{
   try{
    if(data.action==='start'){
     data.canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();self.postMessage({type:'lost'})})
-    data.beforeBuild=()=>new Promise(resolve=>{
+    data.beforeBuild=()=>gate??=new Promise(resolve=>{
      resumeBuild=resolve
      self.postMessage({type:'prepared'})
     })
-    if(data.config.restOnly)data.onDetail=mesh=>self.postMessage({type:'detail',mesh},[mesh.positions.buffer,mesh.indices.buffer])
+    if(data.config.restOnly)data.onDetail=mesh=>self.postMessage({type:'detail',mesh},[mesh.positions.buffer,mesh.indices.buffer,mesh.kinds.buffer])
     data.onComputer=(phone,ok,error)=>self.postMessage({type:'computer',phone,ok,error})
     data.onLight=img=>self.postMessage({type:'light',img},[img])
     view=await engine(data)
     self.postMessage({type:'ready'})
    }else if(data.action==='build'){
     resumeBuild?.()
-    resumeBuild=null
+    resumeBuild=gate=null
    }else if(data.action==='size'){
     await view.resize(data.config,data.pose)
     self.postMessage({type:'sized'})
+   }else if(data.action==='preload'){
+    view.preload()
    }else if(data.action==='warm'){
     view.warm()
    }else if(data.action==='sample'){

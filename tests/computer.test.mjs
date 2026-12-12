@@ -8,6 +8,10 @@ import {monitorMesh} from '../src/monitor_masks.js'
 import {profileText} from '../src/profile.js'
 import {keyCamera,travelLens} from '../src/camera.js'
 import {readCompact} from '../src/compact.js'
+import {precisionMesh} from '../src/precision_masks.js'
+import {assemble} from '../src/approach.js'
+import {framing,findFrame} from '../src/rail.js'
+import {Box3,Triangle,Vector3} from 'three'
 
 const page=await readFile('public/index.html','utf8')
 const asset=name=>readFile('public/assets/'+name)
@@ -101,7 +105,7 @@ test('the camera meets the patio lens, tracks the display smoothly and finishes 
 // Independent CPU sightline check. Consecutive blocks of triangles have
 // bounding boxes, so each ray only tests a small part of the original mesh.
 function tracer(mesh,range=[0,mesh.indices.length]){
- const {positions:p,indices:f,kind}=mesh
+ const {positions:p,indices:f,kind=mesh.kinds}=mesh
  const [start,size]=range,end=start+size,stride=72
  const bounds=new Float64Array(6*Math.ceil(size/stride))
  for(let i=start,q=0;i<end;i+=stride,q+=6){
@@ -151,7 +155,54 @@ function tracer(mesh,range=[0,mesh.indices.length]){
  }
 }
 
-test('both visibility ranges preserve the complete CRT and the nearest surfaces in each exposure',async()=>{
+// Track real crowns through the camera bands. The road palms sweep the
+// frame around 35–45 m. Check both the leaves and the gaps beside them.
+function checkPalms(phone,full,cold,warm){
+ const [w,h]=phone?[390,844]:[1440,900]
+ const mark={x:w/2+(975.5/2172-.5)*(phone?1.39*h:1.01*w),y:h*(phone?.24+.59*350.5/724:.22+.65*350.5/724)}
+ const checked=warm.ranges.map(range=>tracer(warm,range))
+ const simple=tracer(cold)
+ // Enclose the entire first metre of the eighth projector in a world box.
+ // Even a thin triangle between two sample rays must stay outside it.
+ const cam=keyCamera(7,phone),clear=new Box3().expandByPoint(new Vector3(...cam.origin))
+ for(const x of [-1,1])for(const y of [-1,1]){
+  const corner=cam.origin.map((o,i)=>o+cam.forward[i]+(x+cam.sx)*cam.right[i]/cam.fx+(y+cam.sy)*cam.up[i]/cam.fy)
+  clear.expandByPoint(new Vector3(...corner))
+ }
+ const tri=new Triangle()
+ for(const {positions:p,indices:f} of [cold,warm])for(let i=0;i<f.length;i+=3){
+  tri.a.fromArray(p,f[i]*3);tri.b.fromArray(p,f[i+1]*3);tri.c.fromArray(p,f[i+2]*3)
+  if(clear.intersectsTriangle(tri))assert.fail('Near obstruction at 8 m')
+ }
+
+ const pool=[5.332,-.714,9.83],street=[19.118,-20.312,15.36]
+ const samples=[[.555,pool],[.603,street],[.615,street],[.625,pool],[.66,pool],[.697,pool],
+  [.734,phone?pool:[-14.865,1.275,8.59]],[.83,phone?[-17.513,14.14,21.15]:[-31.36,13.703,12.823]]]
+ for(const [t,crown] of samples){
+  const {d}=findFrame(t,phone)
+  const cam=travelLens(w,h,d,framing(mark,w,h,t)),[u,v,z]=project(crown,cam)
+  const detailed=checked[d<=4?0:d<=14?1:d<=68?2:3]
+  assert.ok(u>0&&u<1&&v>0&&v<1&&z>cam.near)
+  let gaps=0,changes=0
+  for(let i=-8;i<=8;i++){
+   const x=u+i*.31*cam.fx/(2*z)
+   if(x<0||x>1)continue
+   const hit=trace=>{
+    const ray=trace(cam,x,v)
+    return ray.type===2&&Math.abs(ray.depth-z)<3
+   }
+   const expected=hit(full),proxy=hit(simple)
+   assert.equal(hit(detailed),expected,'warm palm at '+d+' m')
+   if(i===0)assert.ok(expected&&proxy,'crown missing at '+d+' m')
+   if(!expected)gaps++
+   if(expected!==proxy)changes++
+  }
+  // Simplified leaflets may differ at their edges. A stretched sheet or a
+  // lost crown changes an entire run of samples across this 5 m transect.
+  assert.ok(gaps>=4&&changes<=4,'cold silhouette at '+d+' m')
+ }
+}
+test('both approaches preserve the palm silhouettes, CRT and nearest surfaces in each exposure',async()=>{
  const source=await readCompact(await asset('court.mesh.gz'))
  const full=tracer(source)
  const original=[]
@@ -170,7 +221,12 @@ test('both visibility ranges preserve the complete CRT and the nearest surfaces 
   }
  }
  for(const phone of [false,true]){
-  const packed=await asset((phone?'n':'w')+'.desk.gz')
+  const k=phone?'n':'w'
+  const cold=await assemble(await asset(k+'.proxy.gz'),phone)
+  const warm=await precisionMesh(source.positions,source.indices,phone,await asset(k+'.visibility.gz'),null,source.kind)
+  checkPalms(phone,full,cold,warm)
+
+  const packed=await asset(k+'.desk.gz')
   const load=(bytes,lens=phone)=>monitorMesh(source.positions,source.indices,source.kind,source.normals,lens,bytes)
   const mesh=await load(packed)
   assert.deepEqual(mesh,await load(gunzipSync(packed)))

@@ -9,7 +9,9 @@ function onDeck(){
  return !document.hidden&&window.inRoom&&!document.body.classList.contains('riding')
 }
 function awaitDeck(intent=false){
- const ready=()=>intent?document.body.classList.contains('entered'):onDeck()
+ return whenReady(()=>intent?document.body.classList.contains('entered'):onDeck())
+}
+function whenReady(ready){
  if(ready())return Promise.resolve()
  return new Promise(resolve=>{
   function sync(){
@@ -58,8 +60,12 @@ export async function connect({keys,masks,onResize,onLost,restOnly,onDetail,onLi
     worker.onerror=e=>fail(new Error(e.message||'Offscreen rendering unavailable'))
     worker.onmessage=({data})=>{
      if(data.type==='computer'){onComputer(data.phone,data.ok,data.error)}else if(data.type==='light'){onLight(data.img)}else if(data.type==='detail'){onDetail?.(data.mesh)}else if(data.type==='prepared'){
-      worker.postMessage({action:'build'})
-     }else if(data.type==='ready'){started=true;resolve({draw,size,warm:()=>worker.postMessage({action:'warm'}),sample:seconds=>worker.postMessage({action:'sample',seconds}),thread:'worker',config:params.config})}
+      // A worker shares the GPU with the camera. Wait to link Three.js
+      // and commit desk textures if a visitor is already in flight.
+      const resume=()=>worker.postMessage({action:'build'})
+      if(restOnly&&params.config.lite)whenReady(()=>!document.hidden&&!document.body.classList.contains('riding')).then(resume)
+      else resume()
+     }else if(data.type==='ready'){started=true;resolve({draw,size,preload:()=>worker.postMessage({action:'preload'}),warm:()=>worker.postMessage({action:'warm'}),sample:seconds=>worker.postMessage({action:'sample',seconds}),thread:'worker',config:params.config})}
      else if(data.type==='drew'){
       busy=false
       const done=painted;painted=null;done?.()
@@ -111,5 +117,5 @@ export async function connect({keys,masks,onResize,onLost,restOnly,onDetail,onLi
   }catch(error){onLost(error)}
   finally{drawing=false}
  }
- return {draw,warm:view.warm,sample:view.sample,size:pose=>view.resize(settings(),pose).then(onResize).catch(onLost),thread:'main',config:params.config}
+ return {draw,preload:view.preload,warm:view.warm,sample:view.sample,size:pose=>view.resize(settings(),pose).then(onResize).catch(onLost),thread:'main',config:params.config}
 }

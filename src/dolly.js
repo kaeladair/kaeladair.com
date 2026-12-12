@@ -3,9 +3,8 @@ import {filmGate} from './film.js'
 import {createSurvey} from './cityGlass.js'
 const world=new Float64Array([1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1])
 import {door,entry,clamp,smooth,frameFit,distances,screenSize} from './rail.js'
-import {measureKey,travelLens,reproject} from './camera.js'
-import {unpackRange} from './unpack_range.js'
-import {terrainVertex,terrainFragment,fullScreen,composite} from './dollyShaders.js'
+import {travelLens,reproject} from './camera.js'
+import {fullScreen,composite} from './dollyShaders.js'
 
 function decoded(el){
  if(el.complete&&el.naturalWidth)return Promise.resolve(el)
@@ -34,17 +33,34 @@ export async function exposure(path,priority='low'){
  if(el.decode)await el.decode()
  return decoded(el)
 }
-async function range(url,phone){
+async function approachModel(url,phone){
  const request=await fetch(url.startsWith('./')?url:'data:application/octet-stream;base64,'+url,{priority:'high'})
  if(!request.ok)throw Error('No travel geometry')
- let raw=new Uint8Array(await request.arrayBuffer())
- if(raw[0]===31&&raw[1]===139){
-  const stream=new Blob([raw]).stream().pipeThrough(new DecompressionStream('gzip'))
-  raw=new Uint8Array(await new Response(stream).arrayBuffer())
- }
- // Prepare the strip as soon as depth is ready. Do not add a second
- // mesh-building task to the frame that transfers the large atlas.
- return lattice(phone?113:193,phone?201:145,unpackRange(raw,phone))
+ const bytes=await request.arrayBuffer()
+ const code=document.getElementById('approach').textContent
+ const source=URL.createObjectURL(new Blob([code],{type:'text/javascript'}))
+ let worker
+ try{
+  if(typeof Worker!=='undefined'){
+   try{
+    worker=new Worker(source,{name:'Balcony'})
+    // Keep a copy of the small compressed mesh for older WebKit workers
+    // that cannot create a gzip stream. Transfer all large arrays back.
+    const mesh=await new Promise((resolve,reject)=>{
+     worker.onmessage=e=>resolve(e.data)
+     worker.onerror=worker.onmessageerror=reject
+     worker.postMessage({bytes,phone})
+    })
+    if(mesh)return mesh
+   }catch{}
+  }
+  if(!window.Approach)await new Promise((resolve,reject)=>{
+   const tag=document.createElement('script')
+   tag.src=source;tag.onload=resolve;tag.onerror=reject
+   document.head.append(tag)
+  })
+  return window.Approach.assemble(bytes,phone)
+ }finally{worker?.terminate();URL.revokeObjectURL(source)}
 }
 function program(gl,v,f,queue){
  const p=gl.createProgram()
@@ -88,80 +104,27 @@ function texture(gl,source,w,h){
  else gl.texStorage2D(t,1,gl.RGBA8,w,h)
  return obj
 }
-// These projections are rendered one at a time. Only their colors survive
-// the pass. Keep the framebuffer attachments fixed for tile-based GPUs.
-function target(gl,w,h,shared){
+// The single opaque scene pass needs depth only while it draws. Let tile
+// GPUs discard that attachment before the final sky and grain composite.
+function target(gl,w,h){
  const color=texture(gl,null,w,h)
  const buf=gl.createFramebuffer()
- const depth=shared||gl.createRenderbuffer()
+ const depth=gl.createRenderbuffer()
  gl.bindFramebuffer(gl.FRAMEBUFFER,buf)
- if(!shared){
-  gl.bindRenderbuffer(gl.RENDERBUFFER,depth)
-  gl.renderbufferStorage(gl.RENDERBUFFER,gl.DEPTH_COMPONENT16,w,h)
- }
+ gl.bindRenderbuffer(gl.RENDERBUFFER,depth)
+ gl.renderbufferStorage(gl.RENDERBUFFER,gl.DEPTH_COMPONENT24,w,h)
  gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,color,0)
  gl.framebufferRenderbuffer(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.RENDERBUFFER,depth)
  if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE)throw Error('Incomplete travel surface')
  gl.bindFramebuffer(gl.FRAMEBUFFER,null)
  const transient=[gl.DEPTH_ATTACHMENT]
- return {buf,color,depth,end(){gl.invalidateFramebuffer(gl.FRAMEBUFFER,transient)},
-  free(){if(!shared)gl.deleteRenderbuffer(depth);gl.deleteTexture(color);gl.deleteFramebuffer(buf)}}
-}
-// Build the index buffer once at upload.
-// Depth is log2 in 4096 units per stop, so a 25% jump is 1319 units.
-function lattice(cols,rows,depth){
- const size=cols*rows,keys=depth.length/size
- const offsets=new Uint32Array(keys+1)
- function split(j){
-  const jump=Math.abs(depth[j]-depth[j-cols-1])
-  return jump>=1319&&jump>Math.abs(depth[j-1]-depth[j-cols])
- }
- // Count the changed diagonals first so the sole GPU upload is tightly sized.
- let length=keys*((rows-1)*(2*cols+2)-1)
- for(let start=0;start<depth.length;start+=size){
-  for(let y=1;y<rows;y++){
-   const end=start+(y+1)*cols
-   for(let j=end-cols+1;j<end;j++)if(split(j))length+=2
-  }
- }
- const strip=new Uint16Array(length)
- let n=0
- for(let k=0;k<keys;k++){
-  const start=k*size
-  strip[n++]=cols // Keep the original clockwise winding.
-  for(let y=1;y<rows;y++){
-   const row=y*cols
-   if(y>1){strip[n++]=row-cols-1;strip[n++]=row} // degenerate row join
-   strip[n++]=row;strip[n++]=row-cols
-   for(let i=row+1;i<row+cols;i++){
-    // A,B,C,D becomes A,B,A,D,C,D. The two nondegenerate triangles
-    // now meet along A–D, and the strip still exits through C,D.
-    if(split(start+i)){strip[n++]=i-1;strip[n++]=i-cols}
-    strip[n++]=i;strip[n++]=i-cols
-   }
-  }
-  offsets[k+1]=n
- }
- return gl=>{
-  const va=gl.createVertexArray()
-  const z=gl.createBuffer(),ix=gl.createBuffer()
-  gl.bindVertexArray(va)
-  gl.bindBuffer(gl.ARRAY_BUFFER,z)
-  gl.bufferData(gl.ARRAY_BUFFER,depth,gl.STATIC_DRAW)
-  gl.enableVertexAttribArray(0)
-  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,ix)
-  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,strip,gl.STATIC_DRAW)
-  gl.bindVertexArray(null)
-  return {use(){gl.bindVertexArray(va);gl.bindBuffer(gl.ARRAY_BUFFER,z)},draw(i){
-   gl.vertexAttribPointer(0,1,gl.UNSIGNED_SHORT,false,2,i*size*2)
-   gl.drawElements(gl.TRIANGLE_STRIP,offsets[i+1]-offsets[i],gl.UNSIGNED_SHORT,offsets[i]*2)
-  },free(){gl.deleteVertexArray(va);gl.deleteBuffer(z);gl.deleteBuffer(ix)}}
- }
+ return {buf,color,end(){gl.invalidateFramebuffer(gl.FRAMEBUFFER,transient)},
+  free(){gl.deleteRenderbuffer(depth);gl.deleteTexture(color);gl.deleteFramebuffer(buf)}}
 }
 export async function travelRenderer(canvas,files,city,config,onSkyline){
  function fetchSet(phone){
   const [sheet,geometry,rest]=files[+phone]
-  const data=Promise.all([exposure(sheet,'high'),range(geometry,phone),exposure(rest,'high')])
+  const data=Promise.all([exposure(sheet,'high'),approachModel(geometry,phone),exposure(rest,'high')])
   let timer
   const limit=new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Travel assets unavailable')),12000)})
   return Promise.race([data,limit]).finally(()=>clearTimeout(timer))
@@ -175,7 +138,7 @@ export async function travelRenderer(canvas,files,city,config,onSkyline){
  // the near geometry when it arrives used to interrupt an early About tap.
  const queue=[],link=(gl,v,f)=>program(gl,v,f,queue)
  const parallel=gl.getExtension('KHR_parallel_shader_compile')
- const surface=link(gl,terrainVertex,terrainFragment),combine=link(gl,fullScreen,composite)
+ const combine=link(gl,fullScreen,composite)
  const photographed=createSurvey(gl,link,document.getElementById('lamps').textContent)
  const geometry=precisionPass(gl,link)
  gl.flush()
@@ -190,21 +153,17 @@ export async function travelRenderer(canvas,files,city,config,onSkyline){
  queue.length=0
  const plate=texture(gl,sky)
  sky.close?.()
- let live,terrainW,terrainH
+ let live
  const rayFrame=new Float32Array(16),projector=new Float32Array(16)
  const origin=[0,0],scale=[0,0]
  let referenceRays,ground
- let width,height,panels=[],layers,aims,tiles,portrait,active,sheetWidth,improved
+ let width,height,panel,tiles,portrait,active,sheetWidth,improved
  function full(img,ready=false){
-  return {image:texture(gl,img),box:[0,0,1,1],dx:1/img.width,dy:1/img.height,ready}
+  return {image:texture(gl,img),box:[0,0,1,1],ready}
  }
- function upload(mobile,[sheet,Z,rest]){
-  const cols=mobile?113:193,rows=mobile?201:145
-  if(layers){
-   geometry.clear()
-   if(panels[2])panels.pop().free()
+ function upload(mobile,[sheet,shell,rest]){
+  if(tiles){
    if(live)gl.deleteTexture(live.tex);live=null
-   layers.free()
    for(const t of new Set(tiles.map(k=>k.image)))gl.deleteTexture(t)
   }
   sheetWidth=sheet.width;improved=0
@@ -212,13 +171,10 @@ export async function travelRenderer(canvas,files,city,config,onSkyline){
   tiles=distances.map((_,i)=>{
    if(!i)return full(rest)
    const {x,y,w,h}=filmGate(i,mobile,sheetWidth)
-   return {image,dx,dy,box:[x*dx,y*dy,w*dx,h*dy]}
+   return {image,box:[x*dx,y*dy,w*dx,h*dy]}
   })
-  layers=Z(gl)
+  geometry.setup(shell)
   portrait=mobile
-  aims=distances.map((d,i)=>measureKey(i,mobile))
-  surface.start()
-  surface.pair('grid',cols,rows)
  }
  function fit(w,h){
   width=w;height=h
@@ -230,15 +186,12 @@ export async function travelRenderer(canvas,files,city,config,onSkyline){
   combine.set('ground',ground)
   combine.set('entry',entry)
  }
- function exactPanel(w,h){
-  return target(gl,w,h,w===terrainW&&h===terrainH&&panels[0].depth)
- }
  async function size(next){
   active=next
   const {phone}=frameFit(next.width,next.height)
-  if(!layers||phone!==portrait){
+  if(!tiles||phone!==portrait){
    // At most one other orientation can be in flight. Drop the decoded
-   // atlases and CPU grids after upload, including superseded requests.
+   // atlas and mesh arrays as soon as they have been uploaded.
    let visuals
    try{visuals=await (requested??=fetchSet(phone))}
    catch(e){if(active===next)throw e}
@@ -252,24 +205,17 @@ export async function travelRenderer(canvas,files,city,config,onSkyline){
  function targets(next){
   fit(next.width,next.height)
   const [w,h]=screenSize(next)
-  const q=Math.min(next.dpr,Math.sqrt((next.lite?1080000:3456000)/(width*height)))
-  const tw=Math.round(width*q),th=Math.round(height*q)
-  if(w===canvas.width&&h===canvas.height&&tw===terrainW&&th===terrainH)return
-  terrainW=tw;terrainH=th
-  const ready=panels[2]
-  panels.forEach(p=>p.free())
+  if(w===canvas.width&&h===canvas.height&&panel)return
+  panel?.free()
   if(live)gl.deleteTexture(live.tex);live=null
   if(w!==canvas.width)canvas.width=w
   if(h!==canvas.height)canvas.height=h
-  const a=target(gl,tw,th)
-  panels=[a,target(gl,tw,th,a.depth)]
-  surface.start()
-  surface.pair('pixelSize',1/tw,1/th)
-  if(ready)panels.push(exactPanel(w,h))
+  panel=target(gl,w,h)
+  combine.start()
+  combine.pair('pixelSize',1/w,1/h)
  }
  function detail(data){
   if(data.phone!==portrait)return
-  if(!panels[2])panels.push(exactPanel(canvas.width,canvas.height))
   geometry.setup(data)
  }
  function improve(i,img,mobile){
@@ -291,7 +237,7 @@ export async function travelRenderer(canvas,files,city,config,onSkyline){
   gl.copyTexSubImage2D(T,0,0,0,0,y,sheetWidth,h)
   gl.deleteFramebuffer(fb)
   for(const k of tiles)if(k.image===old){
-   k.image=image;k.dy=1/h;k.box[1]=0;k.box[3]=1
+   k.image=image;k.box[1]=0;k.box[3]=1
   }
   gl.deleteTexture(old)
  }
@@ -308,20 +254,7 @@ export async function travelRenderer(canvas,files,city,config,onSkyline){
   live={tex,x:1/film,y:a/(film*(phone?1800/3900:4/3))}
   return true
  }
- function bake(i,where,projection,t){
-  gl.bindFramebuffer(gl.FRAMEBUFFER,panels[where].buf)
-  gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT)
-  surface.matrix('projector',reproject(projection,aims[i],projector))
-  const {box,dx,dy,image}=tiles[i]
-  surface.pair('corner',box[0],box[1])
-  surface.pair('span',box[2],box[3])
-  surface.pair('texel',dx,dy)
-  surface.set('influence',smooth(t*3.6))
-  surface.texture('sheet',0,image)
-  layers.draw(i)
-  panels[where].end()
- }
- function draw({d,zoom,motion,mark,rect,drift,time=0}){
+ function draw({d,zoom,mark,rect,drift,time=0}){
   // Both directions use the very same world-space curve. No timing is
   // inferred from network progress or the main courtyard render loop.
   const view=travelLens(width,height,d,drift)
@@ -330,42 +263,25 @@ export async function travelRenderer(canvas,files,city,config,onSkyline){
   while(i<distances.length-2&&distances[i+1]<d)i++
   const a=distances[i],b=distances[i+1]
   const t=clamp((d-a)/(b-a))
-  let primary=0,secondary=1,exact=0
-  if(d<673.){
+  if(d<340.){
    gl.enable(gl.DEPTH_TEST)
-   surface.start()
-   surface.matrix('skyRays',rayFrame)
-   gl.viewport(0,0,terrainW,terrainH)
-   surface.set('clock',time)
-   surface.set('d',d)
-   layers.use()
-   if(t<1)bake(i,0,view,t)
-   else primary=1
-   if(t>0)bake(i+1,1,view,1-t)
-   else secondary=0
-   gl.bindVertexArray(null)
-   if(panels[2])exact=geometry.draw(panels[2],view,i,t,d,tiles,live)
+   geometry.draw(panel,view,i,t,d,tiles,live,time)
    gl.bindFramebuffer(gl.FRAMEBUFFER,null)
    gl.disable(gl.DEPTH_TEST)
   }
   gl.viewport(0,0,canvas.width,canvas.height)
   combine.start()
-  combine.texture('firstKey',0,panels[primary].color)
-  combine.texture('nextKey',1,panels[secondary].color)
   combine.texture('plate',2,plate)
-  combine.texture('exactKey',3,exact?panels[2].color:panels[0].color)
-  combine.set('exactAmount',exact)
-  combine.set('between',smooth(t))
+  combine.texture('exactKey',3,panel.color)
+  combine.set('clock',time)
   combine.set('d',d)
   combine.set('zoom',zoom)
-  combine.set('exposure',motion)
   origin[0]=(mark.x-rect.left)/rect.width;origin[1]=1-(mark.y-rect.top)/rect.height
   scale[0]=width/rect.width/entry;scale[1]=height/rect.height/entry
   const focus=smooth(Math.log(zoom/entry)/Math.log(17/entry))
   combine.set('aperture',1-focus)
   combine.pair('origin',...origin)
   combine.pair('scale',...scale)
-  combine.pair('drift',drift.x,drift.y)
   combine.point('eye',...view.origin)
   combine.matrix('rayFrame',rayFrame)
   gl.drawArrays(gl.TRIANGLES,0,3)
@@ -373,10 +289,10 @@ export async function travelRenderer(canvas,files,city,config,onSkyline){
    view.origin[2]-ground,Math.min(1,zoom/entry),focus,smooth((zoom-1.95)/1.1)*smooth(Math.log(d/112)/Math.log(840/112)))
  }
  // The high-altitude part only needs the skyline and its surveyed points.
- // It can run while the courtyard imagery and depth maps are in flight.
+ // It can run while the courtyard imagery and mesh are in flight.
  portrait=phone
  targets(config)
  onSkyline?.({draw})
  await size(config)
- return {draw,size,fit,detail,improve,project,compact,isPhone:()=>portrait,config}
+ return {draw,size,fit,detail,improve,project,compact,prime:geometry.prime,isPhone:()=>portrait,config}
 }

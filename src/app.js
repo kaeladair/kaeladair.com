@@ -216,12 +216,12 @@ function renderPose(t){
  const crossing=camera&&zoom<entry
  if(crossing)skyline(zoom,drift)
  room.style.opacity=crossing?String(smooth((zoom-overlap)/(entry-overlap))):''
- const motion=(.005+.012*smooth((d-.8)/16))*Math.pow(Math.sin(Math.PI*t),1.32)*smooth((door-d)/520)*smooth(d/.68)
- const pose={motion,zoom,d,rect,mark,drift,time:elapsed}
+ const pose={zoom,d,rect,mark,drift,time:elapsed}
  if(camera){
   camera.draw(pose)
   shot('dolly')
  }else{
+  pose.motion=(.005+.012*smooth((d-.8)/16))*Math.pow(Math.sin(Math.PI*t),1.32)*smooth((door-d)/520)*smooth(d/.68)
   view.draw(elapsed,d,t===1?null:pose)
   shot('court')
  }
@@ -257,9 +257,9 @@ function settle(inside,focus=true){
   controls()
   if(focusDesk||progress)inspect()
   else hold()
- }else if(view&&traveller)view.sample(elapsed)
+ }
  tidy()
- if(pendingDetail&&traveller)requestAnimationFrame(()=>{if(pendingDetail)prepareDetail(pendingDetail)})
+ if(pendingDetail||pendingLight||(!focusDesk&&view&&traveller&&!room.dataset.illumination))requestAnimationFrame(flushPending)
  if(focus&&document.hasFocus())(inside?exit:enter).focus({preventScroll:true,focusVisible:false})
 }
 function ride(){
@@ -273,8 +273,6 @@ function ride(){
  room.hidden=false
  window.inRoom=true
  const duration=destination?2020:1640
- if(destination&&at<.25)view?.sample(elapsed+(1-at)*duration/1000)
- if(!destination&&at===1&&traveller)view?.sample(elapsed)
  let prev=performance.now()
  const started=prev,deltas=[]
  // Keep touch displays within the GPU budget even on ProMotion screens.
@@ -293,7 +291,9 @@ function ride(){
   // opening optical move. Never skip streets to catch up with a download.
   pace=openingPace(at,dt,pace,destination&&pendingFlight&&!traveller,skyTrack)
   at=clamp(at+(destination?1:-1)*dt*pace/duration)
-  if(!destination&&at<.285&&window.inRoom){window.inRoom=false;window.dispatchEvent(new Event('journey'))}
+  // Resume independent grass, aircraft and light canvases once the
+  // moving WebGL streets have left the frame. Their pose is continuous.
+  if(!destination&&at<.188&&window.inRoom){window.inRoom=false;window.dispatchEvent(new Event('journey'))}
   paint(at)
   if(!traveling)return
   if(at!==+target)frame=requestAnimationFrame(step)
@@ -318,25 +318,43 @@ function unavailable(error){
  room.dataset.renderer=traveller?'dolly':'still'
  if(!traveling&&target)settle(true,false)
 }
-let pendingDetail
+let pendingDetail,pendingLight
+function flushPending(){
+ if(traveling||!traveller)return
+ if(pendingDetail&&traveller.isPhone()===pendingDetail.phone){
+  prepareDetail(pendingDetail)
+  requestAnimationFrame(flushPending)
+ }else if(pendingLight){
+  const light=pendingLight;pendingLight=null
+  useLight(light)
+ }else if(!focusDesk&&view&&!room.dataset.illumination)view.sample(elapsed)
+}
 function prepareDetail(mesh){
  pendingDetail=mesh
  if(!traveller||traveller.isPhone()!==mesh.phone)return
  // Geometry is transferred by the same worker as the stationary scene.
  // Never allocate another graphics pipeline in the middle of the approach.
- if(traveling&&(!target||at>.625))return
+ if(traveling&&(!target||at>.393))return
  pendingDetail=null
  try{
   traveller.detail(mesh)
   room.dataset.detail=mesh.phone?'portrait':'landscape'
+  // Commit the first projector pair away from the visible approach.
+  if(!traveling)requestAnimationFrame(()=>{if(!traveling)traveller?.prime(target)})
   if(__TEST__&&study!==null&&at<1){center();paint(at)}
  }catch(e){
   if(__TEST__)console.warn('Detailed lighting',String(e).slice(0,560))
  }
 }
 function useLight(img){
+ pendingLight?.close?.()
+ pendingLight=null
+ if(traveling&&(!target||at>.414)){
+  pendingLight=img
+  return
+ }
  try{
-  if(!traveller||(traveling&&target&&at>.84))return
+  if(!traveller)return
   if(traveller.project(img)){
    room.dataset.illumination='live'
    if(__TEST__&&study!==null&&at<1){center();paint(at)}
@@ -365,16 +383,20 @@ async function lightDetail(){
    try{img=await exposure(keys[+phone][i])}catch{continue}
    try{
     if(!current())return
-    // Stagger uploads on phones even when all network requests hit cache.
-    if(mobile)await (turn=turn.then(()=>new Promise(requestAnimationFrame)))
-    else await new Promise(requestAnimationFrame)
-    // Never change an exposure that's already in shot.
-    if(traveling&&(!target||at>(i<2?.87:i<=4?.814:i<=6?.739:.60))){
-     await new Promise(resolve=>{
-      const resume=()=>{if(!traveling){removeEventListener('journey',resume);resolve()}}
-      addEventListener('journey',resume)
-     })
+    // Queue the wait as well as the upload. Otherwise every outstanding
+    // decode would upload on the very same frame after a cold arrival.
+    const wait=async()=>{
+     do{
+      await new Promise(requestAnimationFrame)
+      if(!traveling||target&&at<=.393||!current())return
+      await new Promise(resolve=>{
+       const resume=()=>{if(!traveling){removeEventListener('journey',resume);resolve()}}
+       addEventListener('journey',resume)
+      })
+     }while(current())
     }
+    if(mobile)await (turn=turn.then(wait))
+    else await wait()
     if(!current())return
     traveller.improve(i,img,phone)
     if(__TEST__&&study!==null&&at<1){center();paint(at)}
@@ -390,7 +412,10 @@ function load(){
   const start=__TEST__?performance.now():0
   view=await connect({keys,desk,onComputer,masks:route.map(entry=>entry[3]),onDetail:prepareDetail,onLight:useLight,onResize:()=>{if(!traveling&&target&&room.dataset.shot!=='paper'){view?.draw(...here());controls()}},onLost:unavailable,restOnly:!!traveller||pendingFlight||settings().lite})
   if(view.config.width!==innerWidth||view.config.height!==innerHeight)view.size()
-  if(target&&(!saving()||focusDesk))view.warm()
+  if(target&&(!saving()||focusDesk)){
+   if(traveling)view.preload()
+   else view.warm()
+  }
   room.dataset.thread=view.thread
   room.dataset.renderer='webgl'
   if(__TEST__&&measure&&!traveling&&at===0)report.textContent=readyTime+' · '+view.thread+' '+Math.round(performance.now()-start)+' ms'
@@ -401,7 +426,6 @@ function load(){
 }
 function go(entering,immediate=false){
  target=entering
- if(entering&&(!saving()||focusDesk))view?.warm()
  enter.setAttribute('aria-expanded',String(entering))
  room.setAttribute('aria-hidden',String(!entering))
  document.querySelector('main').inert=entering
@@ -410,7 +434,10 @@ function go(entering,immediate=false){
  if(entering||at>0)document.body.classList.add('entered')
  if(immediate)settle(entering,false)
  else ride()
- if(entering&&initialized)load()
+ if(entering&&initialized){
+  if(traveling&&!saving())view?.preload()
+  load()
+ }
 }
 function navigate(hash,replace=false){
  if(location.hash!==hash){
@@ -466,6 +493,7 @@ async function resize(){
   revision++
   delete room.dataset.detail
   delete room.dataset.computer
+  pendingLight?.close?.();pendingLight=null
   delete room.dataset.illumination
   delete room.dataset.lighting
   readyLens=null
@@ -528,8 +556,8 @@ async function prepare(){
    center()
    // Prime both shaders on the unshown canvas, including depth on the near keys.
    if(!traveling){
-    traveller.draw({d:17,zoom:100,motion:.02,rect,mark,drift:{x:0,y:0}})
-    traveller.draw({d:1480,zoom:6,motion:0,rect,mark,drift:{x:0,y:0}})
+    traveller.draw({d:310,zoom:18,rect,mark,drift:{x:0,y:0}})
+    traveller.draw({d:1480,zoom:6,rect,mark,drift:{x:0,y:0}})
    }
    room.dataset.motion='depth'
   }
@@ -538,7 +566,7 @@ async function prepare(){
   traveller=null
  }
  pendingFlight=false;skyTrack=null
- if(view&&traveller&&!focusDesk)view.sample(elapsed)
+ if(view&&traveller&&!focusDesk&&!room.dataset.illumination&&!traveling)view.sample(elapsed)
  if(__TEST__)readyTime=Math.round(performance.now()-startTime)+' ms'
  if(__TEST__&&measure)report.textContent=readyTime+' · '+(traveller?'depth':'direct')
  initialized=true

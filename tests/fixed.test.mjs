@@ -8,6 +8,8 @@ import {config} from '../src/railData.js'
 import {monitorMesh} from '../src/monitor_masks.js'
 import {precisionMesh} from '../src/precision_masks.js'
 import {screenSize,openingPace,findFrame} from '../src/rail.js'
+import {assemble} from '../src/approach.js'
+import {runInNewContext} from 'node:vm'
 
 const file=name=>readFile('public/assets/'+name)
 const page=await readFile('public/index.html','utf8')
@@ -54,7 +56,7 @@ test('the fallback renderer defers unpacking the room and masks when the user le
  const near=await file('n.near.gz'),desk=await file('n.screen.gz')
  const checks=[
   pause=>readGeometry(compressed,pause),
-  pause=>precisionMesh(p,i,true,near,pause),
+  pause=>precisionMesh(p,i,true,near,pause,g.kind.array),
   pause=>monitorMesh(p,i,g.kind.array,g.normal.array,true,desk,pause)
  ]
  for(const run of checks){
@@ -118,13 +120,48 @@ test('both settled frames and the mirror retain identical draw order and attribu
  assert.equal(small.mirror().index.count,config.mirror*3)
  samePass(full.mirror(),small.mirror())
 })
-test('the near approach and CRT have identical geometry and occlusion ranges on the smaller mesh',async()=>{
+// Use the actual inline worker with a pre-expanded response. Compare its
+// transferable arrays with the module reading the compressed network bytes.
+async function checkApproachWorker(phone,k){
+ const packed=await file(k+'.proxy.gz'),raw=gunzipSync(packed)
+ const code=page.match(/<script id="approach" type="text\/plain">([\s\S]+?)<\/script>/)[1]
+ let result
+ const self={postMessage:(mesh,transfer)=>{result=structuredClone(mesh,{transfer})}}
+ runInNewContext(code,{self,performance,atob})
+ await self.onmessage({data:{bytes:raw.buffer.slice(raw.byteOffset,raw.byteOffset+raw.byteLength),phone}})
+ const mesh=await assemble(packed,phone)
+ assert.deepEqual(result,mesh)
+ assert.equal(mesh.phone,phone)
+ await assert.rejects(assemble(raw.subarray(0,15),phone))
+ const vertices=raw.readUInt32LE(4),triangles=raw.readUInt32LE(8)
+ assert.ok(vertices>10000&&triangles>10000)
+ assert.equal(mesh.positions.length,mesh.kinds.length*3)
+ assert.ok(mesh.positions.every(Number.isFinite))
+ assert.equal(mesh.kinds.length-vertices,48657)
+ assert.equal(mesh.indices.length/3-triangles,37700)
+ for(let i=0;i<mesh.kinds.length;i++)if(mesh.kinds[i]!==(i<vertices?0:2))assert.fail('Incorrect palm material')
+ for(let i=0;i<mesh.indices.length;i++){
+  const v=mesh.indices[i]
+  if(v>=mesh.kinds.length||(v<vertices)!==(i<3*triangles))assert.fail('Proxy index crosses the canopy boundary')
+ }
+ assert.deepEqual(mesh.ranges,Array(4).fill([0,mesh.indices.length]))
+}
+
+test('the proxy transfers its palms and the compact approach and CRT match the full geometry',async()=>{
  const data=g=>[g.attributes.position.array,g.index.array]
  const crt=g=>[...data(g),g.attributes.kind.array,g.attributes.normal.array]
  for(const [phone,k] of [[false,'w'],[true,'n']]){
-  const a=await precisionMesh(...data(geo),phone,await file(k+'.visibility.gz'))
-  const b=await precisionMesh(...data(trimmed),phone,await file(k+'.near.gz'))
+  const precision=(g,bytes,lens=phone)=>precisionMesh(...data(g),lens,bytes,null,g.attributes.kind.array)
+  const near=await file(k+'.near.gz')
+  const a=await precision(geo,await file(k+'.visibility.gz'))
+  const b=await precision(trimmed,near)
   assert.deepEqual(a,b)
+  assert.deepEqual(b,await precision(trimmed,gunzipSync(near)))
+  await assert.rejects(precision(trimmed,near,!phone))
+  assert.equal(b.ranges.length,4)
+  assert.equal(b.positions.length,3*b.kinds.length)
+  assert.ok(b.kinds.includes(2))
+  await checkApproachWorker(phone,k)
   const c=await monitorMesh(...crt(geo),phone,await file(k+'.desk.gz'))
   const d=await monitorMesh(...crt(trimmed),phone,await file(k+'.screen.gz'))
   assert.deepEqual(c,d)
