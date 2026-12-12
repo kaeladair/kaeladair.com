@@ -7,10 +7,43 @@ import {railVisibility} from '../src/railVisibility.js'
 import {config} from '../src/railData.js'
 import {monitorMesh} from '../src/monitor_masks.js'
 import {precisionMesh} from '../src/precision_masks.js'
-import {screenSize} from '../src/rail.js'
+import {screenSize,openingPace,findFrame} from '../src/rail.js'
 
 const file=name=>readFile('public/assets/'+name)
 const page=await readFile('public/index.html','utf8')
+test('slow assets preserve the complete route, with no catch-up or camera reversal',()=>{
+ for(const ready of [0,450,1150,2500,6000])for(const step of [8,16,32,40]){
+  let t=0,pace=1,frames=0
+  while(t<1&&frames<2000){
+   const dt=step,ms=frames++*dt,waiting=ms<ready
+   const sky=ms>350
+   pace=openingPace(t,dt,pace,waiting,sky)
+   const next=Math.min(1,t+pace*dt/2020)
+   assert.ok(next+1e-12>=t&&next-t<=dt/2020+1e-12)
+   if(!ready)assert.equal(pace,1)
+   if(waiting)for(const phone of [true,false]){
+    const pose=findFrame(next,phone)
+    assert.ok(sky?pose.d>673:pose.zoom<2.18)
+   }
+   t=next
+  }
+  assert.equal(t,1)
+  assert.ok(frames*step>=2020&&frames*step<ready+2220)
+ }
+})
+test('the normal worker omits fallback tables and the deployment hashes are platform independent',async()=>{
+ const [engine,table]=await Promise.all([file('engine.js'),file('rail.json')])
+ const {createHash}=await import('node:crypto')
+ const key=createHash('sha256').update(table).digest('hex').slice(0,12)
+ assert.ok(engine.includes('rail.json?v='+key))
+ assert.ok(!engine.includes(JSON.parse(table).labels.slice(-150)))
+ for(const fileName of ['court.fixed.gz','n.near.gz','w.near.gz','n.screen.gz','w.screen.gz']){
+  const payload=await file(fileName)
+  assert.equal(payload[9],3)
+ }
+ assert.match(page,/data:image\/svg\+xml,/)
+ assert.ok(!page.includes('>ROUTE<'))
+})
 const original=await file('court.mesh.gz')
 const compressed=await file('court.fixed.gz')
 const geo=await readGeometry(original),trimmed=await readGeometry(compressed)

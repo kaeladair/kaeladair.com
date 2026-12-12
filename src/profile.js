@@ -34,6 +34,41 @@ const pen = {
   '@':'M8.13 9.49Q6.87 11.08 5.39 11.08Q3.38 11.08 3.38 8.17Q3.38 4.6 6.15 4.6Q7.21 4.6 8.13 5.45M8.13 4.4L8.13 9.49Q8.13 10.92 9.27 10.92Q11.25 10.92 11.25 6.08Q11.25 0.35 6.62 0.35Q0.76 0.35 0.76 7.97Q0.76 14.95 6.53 14.95Q8.69 14.95 10.13 14.14'
 }
 
+
+// Generated once at build time for reduced motion and slow networks. Use
+// the same pen paths, trunnion, convex glass and final eye as in WebGL.
+export function stillProfileCSS(){
+ const xy=(x,y)=>{
+  const a=x/512-1,b=y/384-1
+  const k=.48/(.48+.014*(.63*a*a+.37*b*b))
+  return [512+512*a*(1-.039*b*b)*k,384+384*b*(1-.035*a*a)*k]
+    .map(v=>Math.round(v*10)/10).join(' ')
+ }
+ function line(text,y,sx,sy,r){
+  let path='',x=98
+  for(const c of text){
+   if(c!==' ')for(const [,op,coords] of pen[c].matchAll(/([MLQ])([^MLQ]+)/g)){
+    const [a,b,u,v]=coords.split(' ').map(Number)
+    path+=op+xy(x+a*sx,y+b*sy)
+    if(op==='Q')path+=' '+xy(x+u*sx,y+v*sy)
+   }
+   x+=sx*12
+  }
+  return '<path d="'+path+'" stroke-width="'+r+'"/>'
+ }
+ const title=line(name,118,5.24,5.92,9.16)
+ const post=role.map((s,i)=>line(s,282+95*i,4.04,4.46,6.64)).join('')
+ const image='<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1024 768">'+
+  '<defs><radialGradient id="glass"><stop stop-color="#08202a"/><stop offset="1" stop-color="#06101a"/></radialGradient>'+
+  '<filter id="bloom" x="-25%" y="-40%" width="150%" height="180%"><feGaussianBlur stdDeviation="10"/></filter>'+
+  '<g id="ink" fill="none" stroke="#c0ecf1" stroke-linejoin="round">'+title+post+
+  '<path d="M'+xy(102,597)+'L'+xy(138,597)+'L'+xy(138,653)+'L'+xy(102,653)+'Z" fill="#83cbcd"/></g></defs>'+
+  '<path d="M68 15Q512 -6 956 15Q1003 17 1006 63Q1032 384 1006 705Q1003 751 956 753Q512 774 68 753Q21 751 18 705Q-8 384 18 63Q21 17 68 15Z" fill="url(#glass)"/>'+
+  '<use xlink:href="#ink" opacity=".65" filter="url(#bloom)"/><use xlink:href="#ink"/></svg>'
+ const src=encodeURIComponent(image).replaceAll('%20',' ')
+ return '#room[data-shot=paper] #profile{color:transparent;text-shadow:none;border-radius:0;background:center/100% 100% no-repeat url("data:image/svg+xml,'+src+'")}'
+}
+
 export function profileCanvas() {
   const canvas = typeof OffscreenCanvas === 'function'
     ? new OffscreenCanvas(1024,768) : document.createElement('canvas')

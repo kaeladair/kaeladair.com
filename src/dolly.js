@@ -19,19 +19,20 @@ function decoded(el){
  })
 }
 const webp=path=>path.startsWith('./')?path:'data:image/webp;base64,'+path
-function image(path,priority='high'){
- const el=new Image()
- el.decoding='async';el.fetchPriority=priority;el.src=webp(path)
- return decoded(el)
-}
-export async function exposure(path){
+export async function exposure(path,priority='low'){
+ // A DOM image can be "loaded" while its WebP still awaits decoding.
+ // Decode off the animation path, then keep only the GPU texture.
+ const url=webp(path)
  if(globalThis.createImageBitmap){
   try{
-   const r=await fetch(webp(path),{priority:'low'})
+   const r=await fetch(url,{priority})
    if(r.ok)return await createImageBitmap(await r.blob(),{premultiplyAlpha:'none',colorSpaceConversion:'none'})
   }catch{}
  }
- return image(path,'low')
+ const el=new Image()
+ el.decoding='async';el.fetchPriority=priority;el.src=url
+ if(el.decode)await el.decode()
+ return decoded(el)
 }
 async function range(url,phone){
  const request=await fetch(url.startsWith('./')?url:'data:application/octet-stream;base64,'+url,{priority:'high'})
@@ -41,7 +42,9 @@ async function range(url,phone){
   const stream=new Blob([raw]).stream().pipeThrough(new DecompressionStream('gzip'))
   raw=new Uint8Array(await new Response(stream).arrayBuffer())
  }
- return unpackRange(raw,phone)
+ // Prepare the strip as soon as depth is ready. Do not add a second
+ // mesh-building task to the frame that transfers the large atlas.
+ return lattice(phone?113:193,phone?201:145,unpackRange(raw,phone))
 }
 function program(gl,v,f,queue){
  const p=gl.createProgram()
@@ -106,7 +109,7 @@ function target(gl,w,h,shared){
 }
 // Build the index buffer once at upload.
 // Depth is log2 in 4096 units per stop, so a 25% jump is 1319 units.
-function lattice(gl,cols,rows,depth){
+function lattice(cols,rows,depth){
  const size=cols*rows,keys=depth.length/size
  const offsets=new Uint32Array(keys+1)
  function split(j){
@@ -139,30 +142,33 @@ function lattice(gl,cols,rows,depth){
   }
   offsets[k+1]=n
  }
- const va=gl.createVertexArray()
- const z=gl.createBuffer(),ix=gl.createBuffer()
- gl.bindVertexArray(va)
- gl.bindBuffer(gl.ARRAY_BUFFER,z)
- gl.bufferData(gl.ARRAY_BUFFER,depth,gl.STATIC_DRAW)
- gl.enableVertexAttribArray(0)
- gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,ix)
- gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,strip,gl.STATIC_DRAW)
- gl.bindVertexArray(null)
- return {use(){gl.bindVertexArray(va);gl.bindBuffer(gl.ARRAY_BUFFER,z)},draw(i){
-  gl.vertexAttribPointer(0,1,gl.UNSIGNED_SHORT,false,2,i*size*2)
-  gl.drawElements(gl.TRIANGLE_STRIP,offsets[i+1]-offsets[i],gl.UNSIGNED_SHORT,offsets[i]*2)
- },free(){gl.deleteVertexArray(va);gl.deleteBuffer(z);gl.deleteBuffer(ix)}}
+ return gl=>{
+  const va=gl.createVertexArray()
+  const z=gl.createBuffer(),ix=gl.createBuffer()
+  gl.bindVertexArray(va)
+  gl.bindBuffer(gl.ARRAY_BUFFER,z)
+  gl.bufferData(gl.ARRAY_BUFFER,depth,gl.STATIC_DRAW)
+  gl.enableVertexAttribArray(0)
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,ix)
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,strip,gl.STATIC_DRAW)
+  gl.bindVertexArray(null)
+  return {use(){gl.bindVertexArray(va);gl.bindBuffer(gl.ARRAY_BUFFER,z)},draw(i){
+   gl.vertexAttribPointer(0,1,gl.UNSIGNED_SHORT,false,2,i*size*2)
+   gl.drawElements(gl.TRIANGLE_STRIP,offsets[i+1]-offsets[i],gl.UNSIGNED_SHORT,offsets[i]*2)
+  },free(){gl.deleteVertexArray(va);gl.deleteBuffer(z);gl.deleteBuffer(ix)}}
+ }
 }
-export async function travelRenderer(canvas,files,city,config){
+export async function travelRenderer(canvas,files,city,config,onSkyline){
  function fetchSet(phone){
   const [sheet,geometry,rest]=files[+phone]
-  const data=Promise.all([image(sheet),range(geometry,phone),image(rest)])
+  const data=Promise.all([exposure(sheet,'high'),range(geometry,phone),exposure(rest,'high')])
   let timer
   const limit=new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Travel assets unavailable')),12000)})
   return Promise.race([data,limit]).finally(()=>clearTimeout(timer))
  }
  const {phone}=frameFit(config.width,config.height)
  let requested=fetchSet(phone)
+ requested.catch(()=>{})
  const gl=canvas.getContext('webgl2',{antialias:false,depth:false,alpha:false,stencil:false,powerPreference:'default',preserveDrawingBuffer:false})
  if(!gl)throw Error('WebGL 2 unavailable')
  // Start the whole shader batch before any blocking GL queries. Linking
@@ -173,7 +179,8 @@ export async function travelRenderer(canvas,files,city,config){
  const photographed=createSurvey(gl,link,document.getElementById('lamps').textContent)
  const geometry=precisionPass(gl,link)
  gl.flush()
- await Promise.all([requested,decoded(city)])
+ await decoded(city)
+ const sky=globalThis.createImageBitmap?await createImageBitmap(city).catch(()=>city):city
  const limit=performance.now()+2000
  for(const [p,validate] of queue){
   while(parallel&&!gl.getProgramParameter(p,parallel.COMPLETION_STATUS_KHR)&&performance.now()<limit)
@@ -181,7 +188,8 @@ export async function travelRenderer(canvas,files,city,config){
   validate()
  }
  queue.length=0
- const plate=texture(gl,city)
+ const plate=texture(gl,sky)
+ sky.close?.()
  let live,terrainW,terrainH
  const rayFrame=new Float32Array(16),projector=new Float32Array(16)
  const origin=[0,0],scale=[0,0]
@@ -206,7 +214,7 @@ export async function travelRenderer(canvas,files,city,config){
    const {x,y,w,h}=filmGate(i,mobile,sheetWidth)
    return {image,dx,dy,box:[x*dx,y*dy,w*dx,h*dy]}
   })
-  layers=lattice(gl,cols,rows,Z)
+  layers=Z(gl)
   portrait=mobile
   aims=distances.map((d,i)=>measureKey(i,mobile))
   surface.start()
@@ -228,7 +236,7 @@ export async function travelRenderer(canvas,files,city,config){
  async function size(next){
   active=next
   const {phone}=frameFit(next.width,next.height)
-  if(phone!==portrait){
+  if(!layers||phone!==portrait){
    // At most one other orientation can be in flight. Drop the decoded
    // atlases and CPU grids after upload, including superseded requests.
    let visuals
@@ -236,8 +244,12 @@ export async function travelRenderer(canvas,files,city,config){
    catch(e){if(active===next)throw e}
    finally{requested=null}
    if(active!==next)return
-   upload(phone,visuals)
+   try{upload(phone,visuals)}
+   finally{visuals[0].close?.();visuals[2].close?.()}
   }
+  targets(next)
+ }
+ function targets(next){
   fit(next.width,next.height)
   const [w,h]=screenSize(next)
   const q=Math.min(next.dpr,Math.sqrt((next.lite?1080000:3456000)/(width*height)))
@@ -360,6 +372,11 @@ export async function travelRenderer(canvas,files,city,config){
   if(d>112)photographed(referenceRays,reproject(view,world,projector),origin,scale,drift,ground,
    view.origin[2]-ground,Math.min(1,zoom/entry),focus,smooth((zoom-1.95)/1.1)*smooth(Math.log(d/112)/Math.log(840/112)))
  }
+ // The high-altitude part only needs the skyline and its surveyed points.
+ // It can run while the courtyard imagery and depth maps are in flight.
+ portrait=phone
+ targets(config)
+ onSkyline?.({draw})
  await size(config)
  return {draw,size,fit,detail,improve,project,compact,isPhone:()=>portrait,config}
 }

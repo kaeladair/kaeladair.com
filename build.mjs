@@ -4,6 +4,7 @@ import {createHash} from 'node:crypto'
 import {readCompact,geometryFromCompact} from './src/compact.js'
 import {BufferGeometry,BufferAttribute} from 'three'
 import {config,restBits,labels} from './src/railData.js'
+import {stillProfileCSS} from './src/profile.js'
 import {fixedBuild} from './src/fixedBuild.js'
 
 const project=new URL('./',import.meta.url)
@@ -81,12 +82,12 @@ await Promise.all([
 ])
 page=page.replace('>ROUTE<','>'+JSON.stringify(pathMaps)+'<')
 const hints=pathMaps.map(([sheet,depth,rest],i)=>[sheet,depth,rest].map(uri=>{
- const attr=uri===depth?'as="fetch" crossorigin':'as="image"'
+ const attr='as="fetch" crossorigin fetchpriority="high"'
  const media=i?'(max-aspect-ratio: 12399/10000)':'(min-aspect-ratio: 31/25)'
  return '<link rel="preload" '+attr+' href="'+uri+'" media="'+media+'">'
 }).join('\n    ')).join('\n    ')
 page=page.replace('</head>',hints+'\n  </head>')
-page=page.replace('/* COURTYARD */',await read('src/site.css','utf8')).replace('>LIGHTS<','>'+JSON.stringify(maps)+'<')
+page=page.replace('/* COURTYARD */',(await read('src/site.css','utf8'))+stillProfileCSS()).replace('>LIGHTS<','>'+JSON.stringify(maps)+'<')
 for(const [path,url] of urls)page=page.replaceAll(path,url)
 await output('index.html',page)
 await output('CNAME','kaeladair.com\n')

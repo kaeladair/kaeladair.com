@@ -2,7 +2,7 @@ import {profileText} from './profile'
 import {monitorCamera,glass} from './monitorCamera'
 import {connect,settings} from './bridge'
 import {clamp,smooth,frameFit,findFrame,entry,door} from './rail'
-import {framing} from './rail'
+import {framing,openingPace} from './rail'
 import {travelRenderer,exposure} from './dolly'
 const get=id=>document.getElementById(id)
 const room=get('room'),enter=get('mark'),exit=get('exitRoom'),scene=get('scene'),bake=get('transport')
@@ -29,7 +29,7 @@ if(__TEST__&&measure){
  report.textContent='Preparing first view'
  document.body.append(report)
 }
-let pendingFlight=false
+let pendingFlight=false,skyTrack
 let view,traveller,loading,at=0,target=false,frame=0,last=0,elapsed=0,mark,rect,traveling=false,initialized=false,readyTime=''
 const computer=get('computer'),profile=get('profile')
 const desk=JSON.parse(get('monitor').textContent)
@@ -71,9 +71,9 @@ function paper(){
  const phone=narrow(),url=desk[+phone][7]
  const f=monitorCamera(1,phone,innerWidth/innerHeight)
  const source=monitorCamera(1,phone,phone?.57:1.8,true)
- const w=Math.max(innerHeight*source.ratio*1.04,innerWidth*source.film*(phone?1.48:1.42)/f.film)
+ const w=innerWidth*source.film*(phone?1.48:1.42)/f.film
  const h=w/source.ratio,y=innerHeight*.4695
- const size=w*.271/(.48*source.film*(phone?1.48:1.42))
+ const size=innerWidth*.275/(.48*f.film)
  bake.src=url.startsWith('./')?url:'data:image/webp;base64,'+url
  bake.style.cssText='width:'+w+'px;height:'+h+'px;left:50%;top:'+(y+.0305*h/(phone?1.48:1.42))+'px'
  profile.style.cssText='left:50%;top:'+y+'px;width:'+size+'px;height:'+(size*.75)+'px;font-size:'+size*.061+'px;padding:'+size*.074+'px'
@@ -203,22 +203,23 @@ function paint(t){
 function renderPose(t){
  const {zoom,city,d}=findFrame(t,narrow())
  const drift=framing(mark,innerWidth,innerHeight,t)
- const covered=traveller?zoom>=overlap:!city&&view&&!view.config.restOnly
+ const camera=traveller||(d>=673&&skyTrack)
+ const covered=camera?zoom>=overlap:!city&&view&&!view.config.restOnly
  if(!covered){
-  if(!traveller&&!city&&(!view||view.config.restOnly)&&(!pendingFlight||zoom>=15)){settle(target);return}
+  if(!pendingFlight&&!city&&(!view||view.config.restOnly)){settle(target);return}
   skyline(zoom,drift)
   room.style.visibility='hidden'
   return
  }
  // The live skyline and the reprojected first streets are registered
  // at the same zoom, down to the half-pixel centre of the selected lamp.
- const crossing=traveller&&zoom<entry
+ const crossing=camera&&zoom<entry
  if(crossing)skyline(zoom,drift)
  room.style.opacity=crossing?String(smooth((zoom-overlap)/(entry-overlap))):''
  const motion=(.005+.012*smooth((d-.8)/16))*Math.pow(Math.sin(Math.PI*t),1.32)*smooth((door-d)/520)*smooth(d/.68)
  const pose={motion,zoom,d,rect,mark,drift,time:elapsed}
- if(traveller){
-  traveller.draw(pose)
+ if(camera){
+  camera.draw(pose)
   shot('dolly')
  }else{
   view.draw(elapsed,d,t===1?null:pose)
@@ -278,17 +279,20 @@ function ride(){
  const started=prev,deltas=[]
  // Keep touch displays within the GPU budget even on ProMotion screens.
  const rate=settings().lite?1000/60:0
- let next=prev
+ let next=prev,pace=1
  const step=now=>{
-  if(rate&&now+1.2<next){frame=requestAnimationFrame(step);return}
-  if(rate)next=Math.max(now,next-1)+rate
+  if(rate&&now+4<next){frame=requestAnimationFrame(step);return}
+  if(rate)next=Math.max(now-4,next)+rate
   const gap=Math.max(0,now-prev)
   if(__TEST__&&measure&&gap)deltas.push(gap)
   prev=now
   // Skip elapsed wall time on an interruption, never fast-forward the shot.
   const dt=Math.min(40,gap)
   elapsed+=dt*.001
-  at=clamp(at+(destination?1:-1)*dt/duration)
+  // Preserve the normal edit. Only a missing travel set stretches the
+  // opening optical move. Never skip streets to catch up with a download.
+  pace=openingPace(at,dt,pace,destination&&pendingFlight&&!traveller,skyTrack)
+  at=clamp(at+(destination?1:-1)*dt*pace/duration)
   if(!destination&&at<.285&&window.inRoom){window.inRoom=false;window.dispatchEvent(new Event('journey'))}
   paint(at)
   if(!traveling)return
@@ -519,7 +523,7 @@ async function prepare(){
  },900)
  try{
   if(pendingFlight){
-   traveller=await travelRenderer(track,route,get('city'),settings())
+   traveller=await travelRenderer(track,route,get('city'),settings(),camera=>{skyTrack=camera})
    if(traveller.config.width!==innerWidth||traveller.config.height!==innerHeight)await traveller.size(settings())
    center()
    // Prime both shaders on the unshown canvas, including depth on the near keys.
@@ -533,7 +537,8 @@ async function prepare(){
   if(__TEST__)console.warn('Travel context',String(error).slice(0,480))
   traveller=null
  }
- pendingFlight=false
+ pendingFlight=false;skyTrack=null
+ if(view&&traveller&&!focusDesk)view.sample(elapsed)
  if(__TEST__)readyTime=Math.round(performance.now()-startTime)+' ms'
  if(__TEST__&&measure)report.textContent=readyTime+' · '+(traveller?'depth':'direct')
  initialized=true

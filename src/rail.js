@@ -7,6 +7,15 @@ export function frameFit(width,height){
  const film=phone?Math.min(1,a*3900/1800):Math.min(1,a*.75)
  return {a,phone,film}
 }
+// Only stretch the first part of an unusually cold journey. Before the
+// skyline program links, stay inside the photographed view (zoom < 2.18).
+// Once linked, the sky and surveyed lights need no neighbourhood assets
+// until d < 673. Recover smoothly with a speed ceiling of one.
+export function openingPace(t,dt,previous,waiting,sky){
+ if(!waiting)return Math.min(1,previous+dt/340)
+ const edge=sky?.404:.21
+ return .88*Math.max(0,1-(t/edge)**2)
+}
 // The final pass uses one physical resolution, including in the last moving frame.
 export function screenSize({width,height,dpr,lite}){
  const ratio=Math.min(Math.max(1,dpr),Math.sqrt((lite?1550000:7070000)/(width*height)))

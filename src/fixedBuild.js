@@ -5,7 +5,12 @@ import {gunzipSync,gzipSync} from 'node:zlib'
 import {decodeCompact} from './compact.js'
 import {monitorSignature} from './monitor_masks.js'
 
-const gzip=bytes=>gzipSync(bytes,{level:9})
+function gzip(bytes){
+ const packed=gzipSync(bytes,{level:9})
+ // Keep version hashes identical on macOS and the Linux Pages runner.
+ packed[9]=3
+ return packed
+}
 function words(...values){
  const bytes=Buffer.alloc(values.length*4)
  values.forEach((v,i)=>bytes.writeUInt32LE(v,i*4))
