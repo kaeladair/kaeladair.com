@@ -18,13 +18,14 @@ const original=`#version 300 es
 precision highp float;
 layout(location=0) in vec3 p;
 uniform mat4 camera;
-uniform mat4 firstView,secondView;
-out vec4 projectedA,projectedB;
+uniform mat4 firstView,secondView,roomView;
+out vec4 projectedA,projectedB,roomPoint;
 void main(){
  vec4 base=vec4(p,1.);
  gl_Position=camera*base;
  projectedA=firstView*base;
  projectedB=secondView*base;
+ roomPoint=roomView*base;
 }`
 const material=`#version 300 es
 precision highp float;
@@ -33,8 +34,11 @@ uniform sampler2D first,second;
 uniform sampler2DShadow firstMask,secondMask;
 uniform vec4 firstRect,secondRect;
 uniform vec2 nearPlane;
-uniform float delta;
-in vec4 projectedA,projectedB;
+uniform float delta,settled,d;
+uniform sampler2D liveRoom;
+uniform sampler2DShadow roomMask;
+uniform vec2 crop;
+in vec4 projectedA,projectedB,roomPoint;
 out vec4 painted;
 vec4 sampleKey(vec4 p,sampler2D film,sampler2DShadow mask,vec4 box,float zNear){
  vec3 clip=p.xyz/p.w*.5+.5;
@@ -55,7 +59,24 @@ void main(){
  float l=(1.-delta)*a.a,r=delta*b.a;
  float amount=l+r;
  vec3 color=(l*a.rgb+r*b.rgb)/max(.00001,amount);
- painted=vec4(color,smoothstep(.005,.13,amount));
+ float valid=smoothstep(.005,.13,amount);
+ // Sample the live lighting at the material point itself. A handle or vine
+ // nearer the camera travels faster than the bookcase behind it.
+ if(settled>0.){
+  vec3 pos=roomPoint.xyz/roomPoint.w*.5+.5;
+  vec2 uv=(pos.xy-.5)*crop+.5;
+  vec2 q=uv-.5;
+  float edge=.5-max(abs(q.x),abs(q.y));
+  float bias=.035*(.003+.0036*roomPoint.w)/max(.0001,roomPoint.w*roomPoint.w);
+  float occluded=1.-texture(roomMask,vec3(pos.xy,pos.z-bias));
+  float seen=smoothstep(-.0004,.009*smoothstep(0.,.14,d)+.0001,edge)*step(.035,roomPoint.w)
+              *(1.-occluded*smoothstep(0.,.084,d));
+  vec3 live=texture(liveRoom,vec2(uv.x,1.-uv.y)).rgb;
+  live/=vec3(.994,1.003,1.034)*(1.028-.35*min(.54,dot(q,q)));
+  color=mix(color,live,settled*seen);
+  valid=max(valid,settled*seen);
+ }
+ painted=vec4(color,valid);
 }`
 function zBuffer(gl){
  const image=gl.createTexture(),fb=gl.createFramebuffer(),T=gl.TEXTURE_2D,F=gl.FRAMEBUFFER
@@ -84,7 +105,7 @@ function zBuffer(gl){
 export function precisionPass(gl,program){
  const onlyZ=program(gl,position,depth),light=program(gl,original,material)
  let vao,xyz,faces,segments,phone,calibration
- const memory=[zBuffer(gl),zBuffer(gl)]
+ const memory=[zBuffer(gl),zBuffer(gl),zBuffer(gl)]
  function clear(){
   if(!vao)return
   gl.deleteVertexArray(vao);gl.deleteBuffer(xyz);gl.deleteBuffer(faces)
@@ -115,7 +136,7 @@ export function precisionPass(gl,program){
   gl.drawElements(gl.TRIANGLES,length,gl.UNSIGNED_INT,start*4)
  }
  function depthFor(i,band){
-  const slot=memory[i&1]
+  const slot=memory[i===0?2:i&1]
   if(slot.i===i)return slot.image
   const factor=distances[i]>8?.5:1
   slot.bind((phone?(i===0?650:800):1600)*factor,(phone?1408:1200)*factor)
@@ -126,11 +147,13 @@ export function precisionPass(gl,program){
   slot.i=i;slot.band=band
   return slot.image
  }
- function draw(target,view,i,fraction,d,portrait,textureInfo){
+ function draw(target,view,i,fraction,d,portrait,textureInfo,room){
   if(!segments||portrait!==phone||d>=25)return 0
   const band=d<=4?0:d<=14?1:2
   gl.bindVertexArray(vao)
   const first=depthFor(i,band),second=depthFor(i+1,band)
+  const settled=room&&d<1.45 ? 1-smooth((d-.015)/1.435) : 0
+  const roomMask=settled?depthFor(0,0):first
   gl.bindFramebuffer(gl.FRAMEBUFFER,target.buf)
   gl.viewport(0,0,gl.drawingBufferWidth,gl.drawingBufferHeight)
   gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT)
@@ -142,6 +165,12 @@ export function precisionPass(gl,program){
   light.matrix('firstView',calibration[i].matrix)
   light.matrix('secondView',calibration[i+1].matrix)
   light.pair('nearPlane',calibration[i].near,calibration[i+1].near)
+  light.matrix('roomView',calibration[0].matrix)
+  light.texture('roomMask',6,roomMask)
+  light.texture('liveRoom',7,room?.tex||a.image)
+  light.pair('crop',room?.x||1,room?.y||1)
+  light.set('settled',settled)
+  light.set('d',d)
   light.matrix('camera',reproject(view,world))
   light.set('delta',smooth(fraction))
   renderBand(band)

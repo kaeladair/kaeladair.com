@@ -27,7 +27,7 @@ let link=resource.dataset.src
 if(!link)link=URL.createObjectURL(new Blob([resource.textContent],{type:'text/javascript'}))
 else link=new URL(link,document.baseURI).href
 
-export async function connect({keys,masks,onResize,onLost,restOnly,onDetail}){
+export async function connect({keys,masks,onResize,onLost,restOnly,onDetail,onLight}){
  const mesh=get('geometry')
  const image=get('city')
  const absolute=data=>data.startsWith('./')?new URL(data,document.baseURI).href:'data:image/webp;base64,'+data
@@ -52,15 +52,9 @@ export async function connect({keys,masks,onResize,onLost,restOnly,onDetail}){
     const fail=reason=>{worker.terminate();if(started)onLost(reason);else reject(reason)}
     worker.onerror=e=>fail(new Error(e.message||'Offscreen rendering unavailable'))
     worker.onmessage=({data})=>{
-     if(data.type==='detail'){onDetail?.(data.mesh)}else if(data.type==='prepared'){
-      const resume=()=>{
-       if(document.body.classList.contains('riding'))return
-       removeEventListener('journey',resume)
-       worker.postMessage({action:'build'})
-      }
-      addEventListener('journey',resume)
-      resume()
-     }else if(data.type==='ready'){started=true;resolve({draw,size,thread:'worker',config:params.config})}
+     if(data.type==='light'){onLight(data.img)}else if(data.type==='detail'){onDetail?.(data.mesh)}else if(data.type==='prepared'){
+      worker.postMessage({action:'build'})
+     }else if(data.type==='ready'){started=true;resolve({draw,size,sample:seconds=>worker.postMessage({action:'sample',seconds}),thread:'worker',config:params.config})}
      else if(data.type==='drew'){
       busy=false
       if(queued){let args=queued;queued=null;if(!restOnly||onDeck())draw(...args)}
@@ -86,7 +80,7 @@ export async function connect({keys,masks,onResize,onLost,restOnly,onDetail}){
   document.head.append(tag)
  })
  params.config={...settings(),restOnly}
- const view=await window.CourtyardEngine.engine({...params,canvas,onDetail:restOnly?onDetail:null,beforeBuild:params.config.lite&&restOnly?awaitDeck:null})
+ const view=await window.CourtyardEngine.engine({...params,canvas,onLight,onDetail:restOnly?onDetail:null,beforeBuild:params.config.lite&&restOnly?awaitDeck:null})
  canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();onLost(e)})
  let pending=null,drawing=false
  async function draw(...args){
@@ -102,5 +96,5 @@ export async function connect({keys,masks,onResize,onLost,restOnly,onDetail}){
   }catch(error){onLost(error)}
   finally{drawing=false}
  }
- return {draw,size:()=>view.resize(settings()).then(onResize).catch(onLost),thread:'main',config:params.config}
+ return {draw,sample:view.sample,size:()=>view.resize(settings()).then(onResize).catch(onLost),thread:'main',config:params.config}
 }

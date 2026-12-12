@@ -7,6 +7,11 @@ export function frameFit(width,height){
  const film=phone?Math.min(1,a*3900/1800):Math.min(1,a*.75)
  return {a,phone,film}
 }
+// The final pass uses one physical resolution, including in the last moving frame.
+export function screenSize({width,height,dpr,lite}){
+ const ratio=Math.min(Math.max(1,dpr),Math.sqrt((lite?1550000:7070000)/(width*height)))
+ return [Math.max(2,Math.round(width*ratio)),Math.max(2,Math.round(height*ratio))]
+}
 export function optics(d,phone){
  const nominal=phone?d*1.12:d
  let s=nominal

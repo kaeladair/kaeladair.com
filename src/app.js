@@ -98,17 +98,7 @@ function renderPose(t){
  const pose={motion,zoom,d,rect,mark,drift,time:elapsed}
  if(traveller){
   traveller.draw(pose)
-  if(view&&d<.042&&study===null){
-   // A matched focus pull over the final four centimetres. The full mesh and
-   // measured depth are co-located here, including the asymmetric portrait lens.
-   const {phone,a,film}=frameFit(innerWidth,innerHeight)
-   const scale=zoom/findFrame(1,phone).zoom
-   const dx=drift.x*innerWidth,dy=(-drift.y-scale*(phone?.155*a/film:0))*innerHeight
-   room.style.setProperty('--capture',String(1-smooth(d/.042)))
-   room.style.setProperty('--correction','translate3d('+dx+'px,'+dy+'px,0) scale('+scale+')')
-   if(target&&room.dataset.shot!=='resolve')view.draw(elapsed)
-   shot('resolve')
-  }else shot('dolly')
+  shot('dolly')
  }else{
   view.draw(elapsed,d,t===1?null:pose)
   shot('court')
@@ -140,7 +130,7 @@ function settle(inside,focus=true){
   }else if(traveller){center();paint(1)}
   else{shot('still');still()}
   hold()
- }
+ }else if(view&&traveller)view.sample(elapsed)
  if(pendingDetail&&traveller)requestAnimationFrame(()=>{if(pendingDetail)prepareDetail(pendingDetail)})
  if(focus&&document.hasFocus())(inside?exit:enter).focus({preventScroll:true,focusVisible:false})
 }
@@ -155,6 +145,7 @@ function ride(){
  room.hidden=false
  window.inRoom=true
  const duration=destination?2020:1640
+ if(destination&&at<.25)view?.sample(elapsed+(1-at)*duration/1000)
  let prev=performance.now()
  const started=prev,deltas=[]
  // Keep touch displays within the GPU budget even on ProMotion screens.
@@ -200,7 +191,7 @@ function prepareDetail(mesh){
  if(!traveller)return
  // Geometry is transferred by the same worker as the stationary scene.
  // Never allocate another graphics pipeline in the middle of the approach.
- if(traveling&&(!target||at>.53))return
+ if(traveling&&(!target||at>.625))return
  pendingDetail=null
  try{
   traveller.detail(mesh)
@@ -210,34 +201,48 @@ function prepareDetail(mesh){
   if(__TEST__)console.warn('Detailed lighting',String(e).slice(0,560))
  }
 }
+function useLight(img){
+ try{
+  if(!traveller||(traveling&&target&&at>.84))return
+  if(traveller.project(img)){
+   room.dataset.illumination='live'
+   if(study!==null&&at<1){center();paint(at)}
+  }
+ }finally{img.close?.()}
+}
 let revision=0
 async function lightDetail(){
  const active=++revision,phone=narrow()
  if(!traveller||navigator.connection?.saveData||options?.has('cold'))return
- try{
-  for(const i of [1,2,3,4,5,6]){
-   if(active!==revision||!traveller||narrow()!==phone)return
-   const path=keys[+phone][i],img=new Image()
-   img.decoding='async';img.fetchPriority='low'
+ const queue=[0,1,2,3,5,4,6,7,8,9,10,11,12]
+ const work=async()=>{
+  while(queue.length&&active===revision&&traveller&&narrow()===phone){
+   const i=queue.shift(),path=keys[+phone][i],img=new Image()
+   img.decoding='async';img.fetchPriority=i===0?'high':'low'
    img.src=path.startsWith('./')?path:'data:image/webp;base64,'+path
-   await img.decode()
+   try{await img.decode()}catch{continue}
    if(active!==revision||!traveller||narrow()!==phone)return
-   if(traveling&&at>.58)await new Promise(resolve=>{
-    const resume=()=>{if(!traveling){removeEventListener('journey',resume);resolve()}}
-    addEventListener('journey',resume)
-   })
+   // Do not change a projector that is already in shot.
+   if(traveling&&(!target||at>(i<2?.87:i<=4?.814:i<=6?.739:.60))){
+    await new Promise(resolve=>{
+     const resume=()=>{if(!traveling){removeEventListener('journey',resume);resolve()}}
+     addEventListener('journey',resume)
+    })
+   }
    if(!traveller||active!==revision)return
    traveller.improve(i,img,phone)
    if(study!==null&&at<1){center();paint(at)}
+   await new Promise(requestAnimationFrame)
   }
-  room.dataset.lighting='full'
- }catch{}
+ }
+ await Promise.all([work(),work(),work()])
+ if(active===revision)room.dataset.lighting='full'
 }
 function load(){
  if(!capable||reduced.matches||options?.has('cold'))return
  if(!loading)loading=(async()=>{
   const start=performance.now()
-  view=await connect({keys,masks:route.map(entry=>entry[3]),onDetail:prepareDetail,onResize:()=>{if(!traveling&&target)view?.draw(elapsed)},onLost:unavailable,restOnly:!!traveller||pendingFlight||settings().lite})
+  view=await connect({keys,masks:route.map(entry=>entry[3]),onDetail:prepareDetail,onLight:useLight,onResize:()=>{if(!traveling&&target)view?.draw(elapsed)},onLost:unavailable,restOnly:!!traveller||pendingFlight||settings().lite})
   if(view.config.width!==innerWidth||view.config.height!==innerHeight)view.size()
   room.dataset.thread=view.thread
   room.dataset.renderer='webgl'

@@ -2,7 +2,7 @@ import {precisionPass} from './precision.js'
 import {filmGate} from './film.js'
 import {createSurvey} from './cityGlass.js'
 const world=new Float64Array([1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1])
-import {door,entry,clamp,smooth,frameFit,distances} from './rail.js'
+import {door,entry,clamp,smooth,frameFit,distances,screenSize} from './rail.js'
 import {measureKey,travelLens,reproject} from './camera.js'
 import {unpackRange} from './unpack_range.js'
 import {terrainVertex,terrainFragment,fullScreen,composite} from './dollyShaders.js'
@@ -152,7 +152,7 @@ export async function travelRenderer(canvas,files,city,config){
   })])
  }finally{clearTimeout(deadline)}
  const plate=texture(gl,city)
- let geometry=null,extra=[]
+ let geometry=null,extra=[],live=null,terrainW,terrainH
  const photographed=createSurvey(gl,program,document.getElementById('lamps').textContent)
  let reference,referenceRays,referenceView
  let width,height,panels=[],layers,aims,tiles,portrait,active,pixels
@@ -160,7 +160,8 @@ export async function travelRenderer(canvas,files,city,config){
   const cols=mobile?113:193,rows=mobile?201:145
   if(layers){
    geometry?.clear()
-   extra.forEach(tex=>gl.deleteTexture(tex));extra=[]
+   extra.forEach(tex=>gl.deleteTexture(tex.image));extra=[]
+   if(live)gl.deleteTexture(live.tex);live=null
    layers.free()
    gl.deleteTexture(tiles[0]);gl.deleteTexture(tiles[1])
   }
@@ -187,17 +188,19 @@ export async function travelRenderer(canvas,files,city,config){
    upload(phone,visuals)
   }
   fit(next.width,next.height)
+  const [w,h]=screenSize(next)
   const q=Math.min(next.dpr,Math.sqrt((next.lite?1080000:3456000)/(width*height)))
-  const w=Math.max(2,Math.round(width*q)),h=Math.max(2,Math.round(height*q))
+  terrainW=Math.round(width*q);terrainH=Math.round(height*q)
   if(panels.length&&w===canvas.width&&h===canvas.height)return
   canvas.width=w;canvas.height=h
   gl.viewport(0,0,w,h)
   panels.forEach(p=>p.free())
-  panels=[target(gl,w,h),target(gl,w,h)]
+  if(live)gl.deleteTexture(live.tex);live=null
+  panels=[target(gl,terrainW,terrainH),target(gl,terrainW,terrainH)]
   if(geometry)panels.push(target(gl,w,h))
  }
  function source(i){
-  if(extra[i])return {image:extra[i],box:[0,0,1,1]}
+  if(extra[i])return extra[i]
   if(!i)return {image:tiles[1],box:[0,0,1,1]}
   const {x,y,w,h}=filmGate(i,portrait,Math.round(1/pixels[0]))
   return {image:tiles[0],box:[x*pixels[0],y*pixels[1],w*pixels[0],h*pixels[1]]}
@@ -210,19 +213,29 @@ export async function travelRenderer(canvas,files,city,config){
  }
  function improve(i,img,mobile){
   if(mobile!==portrait||extra[i])return
-  extra[i]=texture(gl,img)
+  extra[i]={image:texture(gl,img),box:[0,0,1,1],dx:1/img.width,dy:1/img.height}
+ }
+ // This texture comes from the same live WebGL scene that stays on screen.
+ // Preserve its actual film crop, including on an asymmetric portrait lens.
+ function project(img){
+  if(img.width!==canvas.width||img.height!==canvas.height)return false
+  const {a,phone,film}=frameFit(width,height)
+  const tex=texture(gl,img)
+  if(live)gl.deleteTexture(live.tex)
+  live={tex,x:1/film,y:a/(film*(phone?1800/3900:4/3))}
+  return true
  }
  function bake(i,where,projection,t){
   gl.bindFramebuffer(gl.FRAMEBUFFER,panels[where].buf)
   gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT)
   surface.matrix('projector',reproject(projection,aims[i]))
-  const dx=i?pixels[0]:pixels[2],dy=i?pixels[1]:pixels[3]
-  const {x,y,w,h}=i?filmGate(i,portrait,Math.round(1/dx)):{x:0,y:0,w:1/dx,h:1/dy}
+  const dx=extra[i]?.dx||(i?pixels[0]:pixels[2]),dy=extra[i]?.dy||(i?pixels[1]:pixels[3])
+  const {x,y,w,h}=i&&!extra[i]?filmGate(i,portrait,Math.round(1/dx)):{x:0,y:0,w:1/dx,h:1/dy}
   surface.pair('corner',x*dx,y*dy)
   surface.pair('span',w*dx,h*dy)
   surface.pair('texel',dx,dy)
   surface.set('influence',smooth(t*3.6))
-  surface.texture('sheet',0,tiles[i?0:1])
+  surface.texture('sheet',0,extra[i]?.image||tiles[i?0:1])
   layers.draw(i)
  }
  function draw({d,zoom,motion,mark,rect,drift,time=0}){
@@ -239,7 +252,8 @@ export async function travelRenderer(canvas,files,city,config){
    gl.enable(gl.DEPTH_TEST)
    surface.start()
    surface.matrix('skyRays',rayFrame)
-   surface.pair('pixelSize',1/canvas.width,1/canvas.height)
+   gl.viewport(0,0,terrainW,terrainH)
+   surface.pair('pixelSize',1/terrainW,1/terrainH)
    surface.set('clock',time)
    surface.set('d',d)
    layers.use()
@@ -248,10 +262,11 @@ export async function travelRenderer(canvas,files,city,config){
    if(t>0)bake(i+1,1,projection,1-t)
    else secondary=0
    gl.bindVertexArray(null)
-   if(geometry)exact=geometry.draw(panels[2],view,i,t,d,portrait,source)
+   if(geometry)exact=geometry.draw(panels[2],view,i,t,d,portrait,source,live)
    gl.bindFramebuffer(gl.FRAMEBUFFER,null)
    gl.disable(gl.DEPTH_TEST)
   }
+  gl.viewport(0,0,canvas.width,canvas.height)
   combine.start()
   combine.texture('firstKey',0,panels[primary].color)
   combine.texture('nextKey',1,panels[secondary].color)
@@ -280,5 +295,5 @@ export async function travelRenderer(canvas,files,city,config){
    view.origin[2]-ground,Math.min(1,zoom/entry),focus,smooth((zoom-1.95)/1.1)*smooth(Math.log(d/112)/Math.log(840/112)))
  }
  await size(config)
- return {draw,size,fit,detail,improve,isPhone:()=>portrait,config}
+ return {draw,size,fit,detail,improve,project,isPhone:()=>portrait,config}
 }

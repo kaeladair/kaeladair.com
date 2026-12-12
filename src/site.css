@@ -11,10 +11,9 @@ html.assembling,html.assembling body{background:#04080c}
 #room canvas{opacity:0}
 #room[data-shot=dolly] #dolly,#room[data-shot=court] #court{opacity:1}
 #room[data-shot=dolly] img,#room[data-shot=court] img{visibility:hidden}
-#room:is([data-shot=resolve],[data-shot=detail]) #dolly{opacity:1}
-#room:is([data-shot=resolve],[data-shot=detail]) img{visibility:hidden}
-#room[data-shot=resolve] #court{opacity:var(--capture);transform:var(--correction)}
-#room[data-shot=detail] #court{opacity:1;transition:opacity .19s ease-out}
+#room[data-shot=detail] #dolly{opacity:1}
+#room[data-shot=detail] img{visibility:hidden}
+#room[data-shot=detail] #court{opacity:1;transition:opacity .34s cubic-bezier(.28,.12,.48,1)}
 #room[data-shot=still]{background:linear-gradient(#081127,#142239 24%,#0a1018 39%,#05070b 54%)}
 #room[aria-hidden=false]{pointer-events:auto}
 #room:focus{outline:none}

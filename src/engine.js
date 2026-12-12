@@ -21,7 +21,7 @@ async function model(data){
  if(!response.ok)throw new Error('Unable to load geometry')
  return new Uint8Array(await response.arrayBuffer())
 }
-export async function engine({canvas,config,keys,city,geometry,peaks,beforeBuild,onDetail,maskSources}){
+export async function engine({canvas,config,keys,city,geometry,peaks,beforeBuild,onDetail,onLight,maskSources}){
  const pictures=[],pending=[]
  const narrow=options=>+frameFit(options.width,options.height).phone
  function photographs(id){
@@ -45,11 +45,19 @@ export async function engine({canvas,config,keys,city,geometry,peaks,beforeBuild
  if(beforeBuild)await beforeBuild()
  const view=await createCourtyard(canvas,geo,pictures,source,config,peaks)
  let current=config
+ // Capture in the rendering task. Only a fully drawn frame may be used as
+ // a projector, before the compositor recycles the drawing buffer.
+ function sample(seconds){
+  if(!onLight||!config.restOnly||!globalThis.createImageBitmap)return
+  if(seconds!==undefined)view.draw(seconds)
+  createImageBitmap(canvas).then(img=>onLight(img)).catch(()=>{})
+ }
+ sample()
  async function resize(next){
   if(onDetail&&narrow(next)!==narrow(current))detail(geo,next)
   current=next
   if(!pictures[narrow(next)])await photographs(narrow(next))
-  if(current===next)view.size(next)
+  if(current===next){view.size(next);sample(0)}
  }
  const gl=view.renderer.getContext()
  // A submitted frame can still be several GPU frames away from display.
@@ -69,7 +77,7 @@ export async function engine({canvas,config,keys,city,geometry,peaks,beforeBuild
   })
  }
  await presented()
- return {resize,draw:view.draw,presented}
+ return {resize,draw:view.draw,presented,sample}
 }
 if(onWorker){
  let view,resumeBuild
@@ -82,6 +90,7 @@ if(onWorker){
      self.postMessage({type:'prepared'})
     })
     if(data.config.restOnly)data.onDetail=mesh=>self.postMessage({type:'detail',mesh},[mesh.positions.buffer,mesh.indices.buffer])
+    data.onLight=img=>self.postMessage({type:'light',img},[img])
     view=await engine(data)
     self.postMessage({type:'ready'})
    }else if(data.action==='build'){
@@ -90,6 +99,8 @@ if(onWorker){
    }else if(data.action==='size'){
     await view.resize(data.config)
     self.postMessage({type:'sized'})
+   }else if(data.action==='sample'){
+    view.sample(data.seconds)
    }else if(data.action==='frame'){
     view.draw(...data.args)
     await view.presented()
