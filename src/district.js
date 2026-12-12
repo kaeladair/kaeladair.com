@@ -30,11 +30,14 @@ vec3 districtFloor(vec2 p,float footprint,float range){
  float block=(.38+.68*districtHash(floor(lot)))*(.29+.71*roof);
  float window=districtHash(floor(p/vec2(4.8,8.34)));
  float road=1.-smoothstep(5.,10.+footprint,street);
- vec3 asphalt=vec3(.019,.029,.044)+vec3(.027,.037,.043)*block*(1.-road);
+ vec3 asphalt=vec3(.019,.029,.044)+vec3(.013,.016,.017)*block*(1.-road);
  float run=.33+.41*busy+.57*arterial;
+ float change=abs(gap.x-gap.y);
+ float channel=smoothstep(.0,2.7,change);
  float lights=run*(.17+.91*segment)*(.087*road+.74/(1.+.129*pool))/(1.+.071*footprint);
- float filament=run*exp(-pool*1.11)/(1.+.32*footprint);
- float night=smoothstep(.926,1.,window)*block/(1.+footprint*.39);
+ lights*=channel*(1.-smoothstep(7.,14.,street));
+ float filament=run*channel*exp(-pool*1.11)/(1.+.32*footprint);
+ float night=smoothstep(.926,1.,window)*channel*block/(1.+footprint*.39);
  vec3 c=asphalt+lamp*(lights+night*.59+filament*2.);
  c*=.86+.23*districtHash(floor(b));
  c+=vec3(.048,.022,.008)*arterial*road/(1.+.5*street);

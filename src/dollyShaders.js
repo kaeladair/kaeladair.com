@@ -1,3 +1,4 @@
+import {night} from './night.js'
 import {district} from './district.js'
 
 // Project a grid of measured XYZ surface points from a Cycles light bake.
@@ -20,24 +21,54 @@ void main(){
 export const terrainFragment=`#version 300 es
 precision highp float;
 uniform sampler2D sheet;
-uniform vec2 corner,span;
-uniform float influence;
+uniform vec2 corner,span,texel,grid;
+uniform float influence,clock,d;
+uniform vec2 pixelSize;
+uniform mat4 skyRays;
+${night}
 in vec2 uvZ;
 in float z0;
 out vec4 outColor;
 void main(){
  vec2 pos=uvZ/z0;
  vec2 uv=vec2(pos.x,1.-pos.y);
- vec2 tile=corner+uv*span;
+ vec2 tile=corner+clamp(uv*span,.52*texel,span-.52*texel);
  vec2 edge=min(uv,1.-uv);
  float stretch=fwidth(z0)/max(z0,.04);
  vec2 dx=dFdx(pos),dy=dFdy(pos);
  float folded=1.-step(.0,dx.x*dy.y-dx.y*dy.x);
  float ok=1.-influence*max(folded,smoothstep(.018,.21,stretch));
+ // Recover depth change in the source image at disocclusions, where
+ // the projected motion can disguise the true slope of an edge.
+ float det=dx.x*dy.y-dx.y*dy.x;
+ float invZ=1./max(.035,z0);
+ vec2 dq=vec2(dFdx(invZ),dFdy(invZ));
+ vec2 jump=abs(vec2(dq.x*dy.y-dq.y*dx.y,dq.y*dx.x-dq.x*dy.x));
+ jump*=z0/(max(1e-12,abs(det))*(grid-1.));
+ float badEdge=step(150.,grid.x)*smoothstep(.045,.135,max(jump.x,jump.y));
+ float confidence=max(.004,(.015+.985*ok)*(1.-.97*influence*badEdge));
  float margin=smoothstep(0.,.026,min(edge.x,edge.y));
- vec3 light=texture(sheet,tile).rgb;
+ vec4 capture=texture(sheet,tile);
+ vec3 light=capture.rgb;
+ // Restore fine texture softly as the shutter time shortens. Limit the
+ // correction at high-contrast edges (lamps, window frames and palm tips).
+ if(d<13.&&capture.a>.98){
+  vec3 around=texture(sheet,tile+vec2(texel.x,0.)).rgb+texture(sheet,tile-vec2(texel.x,0.)).rgb+
+              texture(sheet,tile+vec2(0.,texel.y)).rgb+texture(sheet,tile-vec2(0.,texel.y)).rgb;
+  float acutance=mix(.1,.36,smoothstep(0.,.22,d))*(1.-smoothstep(2.,13.,d));
+  light+=acutance*clamp(light-around*.25,vec3(-.093),vec3(.13));
+ }
+ if(capture.a<.999){
+  vec2 xy=gl_FragCoord.xy*pixelSize;
+  vec3 ray=(skyRays*vec4(xy*2.-1.,1.,0.)).xyz;
+  float width=length(skyRays[1].xyz)*2.*pixelSize.y/length(ray);
+  vec3 sky=nightSky(normalize(ray),clock,d,width);
+  vec2 q=xy-.5;
+  sky/=mix(vec3(.994,1.003,1.034)*(1.028-.35*dot(q,q)),vec3(1.),smoothstep(20.,400.,d));
+  light=mix(sky,light,capture.a);
+ }
  // Give the adjacent key more weight at grazing angles or a depth edge.
- outColor=vec4(light,(.01+.99*margin)*(.015+.985*ok));
+ outColor=vec4(light,(.01+.99*margin)*confidence);
 }`
 export const fullScreen=`#version 300 es
 out vec2 xy;
@@ -48,10 +79,12 @@ void main(){
 export const composite=`#version 300 es
 precision highp float;
 in vec2 xy;
-uniform sampler2D firstKey,nextKey,plate;
+uniform sampler2D firstKey,nextKey,plate,exactKey;
+uniform float exactAmount;
 uniform float d,between,exposure,aperture,zoom,entry;
 uniform vec2 origin,scale,drift;
-uniform mat4 rayFrame;
+uniform mat4 rayFrame,homeView;
+uniform float ground;
 uniform vec3 eye;
 out vec4 pixel;
 ${district}
@@ -63,27 +96,38 @@ vec3 corridor(vec2 st){
  vec3 color=sqrt((a.rgb*a.rgb*left+b.rgb*b.rgb*right)/max(.00001,weight));
  if(d>66.){
   vec3 dir=normalize((rayFrame*vec4(st*2.-1.,1.,0.)).xyz);
-  vec3 skyline=mix(vec3(.037,.053,.076),vec3(.015,.021,.035),smoothstep(.02,.58,dir.z));
-  vec3 paving=outerCity(eye,dir,skyline);
-  float detail=(1.-smoothstep(315.,677.,d))*smoothstep(.0,.22,weight);
+  float horizon=1.-smoothstep(-.092,-.012,dir.z);
+  float reach=(eye.z+.122)/max(.0007,-dir.z);
+  vec2 hit=eye.xy+dir.xy*reach;
+  float radius=length(hit);
+  vec3 sky=mix(vec3(.039,.057,.086),vec3(.017,.022,.037),smoothstep(.02,.58,dir.z));
+  vec3 paving=outerCity(eye,dir,sky);
+  float fill=smoothstep(.005,.8,weight)*(1.-smoothstep(315.,673.,d));
+  float districtAmount=smoothstep(116.,347.,radius);
+  float local=fill*(1.-districtAmount);
   vec3 road=directionalLights(dir,paving);
-  vec3 adjusted=max(color,road*(.89+.11*smoothstep(180.,350.,d)));
-  vec3 districtColor=mix(road,adjusted,detail);
-  color=mix(color,districtColor,smoothstep(79.,274.,d));
+  vec3 coverage=mix(road,color,local);
+  coverage+=smoothstep(115.,515.,d)*local*.61*max(road-vec3(.035,.04,.044),0.);
+  float actualSky=fill*(1.-horizon);
+  coverage=mix(coverage,color,actualSky);
+  color=mix(color,coverage,smoothstep(67.,123.,d));
  }else if(weight<.002){
   color=vec3(.02,.03,.045);
  }
- if(d>670.){
-  vec2 direct=(st-.5-drift)*entry/zoom;
-  vec2 sampleAt=origin+scale*direct;
+ if(aperture>.00001){
+  vec3 ray=(rayFrame*vec4(st*2.-1.,1.,0.)).xyz;
+  // Homogeneous ground-plane intersection, including finite and distant rays.
+  vec4 projected=homeView*vec4((eye.z-ground)*ray-eye*ray.z,-ray.z);
+  vec2 lookup=.5*projected.xy/max(.001,projected.w)*max(1.,entry/zoom);
+  vec2 sampleAt=origin+scale*lookup;
   vec3 light=texture(plate,vec2(sampleAt.x,1.-sampleAt.y)).rgb;
   float l=dot(light,vec3(.213,.715,.072));
   light=.88*mix(vec3(l),light,.72);
-  float arc=aperture;
-  vec3 peak=light*(1.+.16*l);
-  peak*=mix(vec3(1.),light*(1.52-.27*l),.83*(1.-arc));
-  color=sqrt(peak*peak*arc*arc+color*color*(1.-arc*arc)*vec3(1.+.39*l,1.+.32*l,1.+.21*l));
-  color+=arc*vec3(.003,.005,.007);
+  float arc=aperture*aperture*(1.-smoothstep(-.07,-.005,ray.z));
+  // Retain the recorded glow as the emissive points become resolved.
+  vec3 peak=light*mix(vec3(1.),.59*light+.27,1.-arc);
+  peak+=vec3(.007,.010,.016)*(1.-l);
+  color=sqrt(peak*peak*arc*arc+color*color*(1.-arc*arc)*(1.+.26*l*arc));
  }
  return color;
 }
@@ -102,6 +146,10 @@ void main(){
    sum+=side*side;
   }
   c=sqrt(sum*.2);
+ }
+ if(exactAmount>.0){
+  vec4 detail=texture(exactKey,xy);
+  c=mix(c,detail.rgb,detail.a*exactAmount);
  }
  c*=mix(vec3(.994,1.003,1.034)*(1.028-.35*dot(q,q)),vec3(1.),smoothstep(20.,400.,d));
  pixel=vec4(max(vec3(.003,.005,.008),c+(grain-.5)*.011),1.);

@@ -11,11 +11,10 @@ export function frameCamera(cam,d,phone,ratio,film=1){
  const start=phone?[2.02,-3.57,1.59]:eye
  const angle=phone?15.4*R:Math.asin(.38)
  const x=Math.sin(angle),y=Math.cos(angle)
- const {h,s,lens}=optics(d,phone)
- const rise=phone?.155/(1+d/4.7):0
+ const {h,s,lens,rise}=optics(d,phone)
  cam.up.set(0,0,1)
  cam.position.set(start[0]+x*s,start[1]-y*s,start[2]+h)
- cam.lookAt(temp.set(start[0]-x*3.8,start[1]+y*3.8,start[2]))
+ cam.lookAt(temp.set(start[0]-x*3.8,start[1]+y*3.8,start[2]+h))
  cam.aspect=ratio
  cam.near=Math.max(.035,Math.min(80,d*.006))
  cam.far=Math.max(1280,2200+d*4)

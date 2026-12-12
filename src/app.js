@@ -5,6 +5,7 @@ import {travelRenderer} from './dolly'
 const get=id=>document.getElementById(id)
 const room=get('room'),enter=get('mark'),exit=get('exitRoom'),scene=get('scene'),bake=get('transport')
 const track=get('dolly')
+const overlap=2.18
 const keys=JSON.parse(get('lights').textContent),route=JSON.parse(get('route').textContent)
 const reduced=matchMedia('(prefers-reduced-motion:reduce)')
 const narrow=()=>frameFit(innerWidth,innerHeight).phone
@@ -25,6 +26,7 @@ if(measure){
  report.textContent='Preparing first view'
  document.body.append(report)
 }
+let pendingFlight=false
 let view,traveller,loading,at=0,target=false,frame=0,last=0,elapsed=0,mark,rect,traveling=false,initialized=false,readyTime=''
 function still(){
  const data=route[+narrow()][2]
@@ -32,15 +34,17 @@ function still(){
  if(bake.getAttribute('src')!==url)bake.src=url
 }
 function center(){
+ const previous=scene.style.transform
  scene.style.transform=''
  const box=get('distance').getBoundingClientRect()
  rect={left:box.left,top:box.top,width:box.width,height:box.height}
  mark={x:rect.left+rect.width*975.5/2172,y:rect.top+rect.height*350.5/724}
+ scene.style.transform=previous
  scene.style.transformOrigin=mark.x+'px '+mark.y+'px'
 }
 function hold(){
  cancelAnimationFrame(frame)
- last=0
+ last=performance.now()
  if(document.hidden||!view||at!==1||!target||reduced.matches)return
  const run=now=>{
   if(document.hidden||traveling||!target||!view)return
@@ -55,6 +59,19 @@ function hold(){
 function shot(mode){
  if(room.dataset.shot!==mode)room.dataset.shot=mode
 }
+function expose(){
+ const settleDetail=traveller&&room.dataset.shot==='dolly'&&!reduced.matches
+ view.draw(elapsed)
+ shot(settleDetail?'detail':'court')
+}
+room.addEventListener('transitionend',e=>{
+ if(e.target.id==='court'&&room.dataset.shot==='detail')shot('court')
+})
+function skyline(zoom,drift){
+ const x=(innerWidth*.5-mark.x)+drift.x*innerWidth,y=(innerHeight*.5-mark.y)-drift.y*innerHeight
+ scene.style.transform='translate3d('+x+'px,'+y+'px,0) scale('+zoom+')'
+ scene.style.visibility='visible'
+}
 function paint(t){
  try{renderPose(t)}catch(error){
   if(__TEST__)console.warn('Camera',String(error).slice(0,240))
@@ -65,26 +82,39 @@ function paint(t){
 function renderPose(t){
  const {zoom,city,d}=findFrame(t,narrow())
  const drift=framing(mark,innerWidth,innerHeight,t)
- const covered=traveller?zoom>=3.84:!city&&view&&!view.config.restOnly
+ const covered=traveller?zoom>=overlap:!city&&view&&!view.config.restOnly
  if(!covered){
-  if(!traveller&&!city&&(!view||view.config.restOnly)){settle(target);return}
-  const x=(innerWidth*.5-mark.x)+drift.x*innerWidth,y=(innerHeight*.5-mark.y)-drift.y*innerHeight
-  scene.style.transform='translate3d('+x+'px,'+y+'px,0) scale('+zoom+')'
-  scene.style.visibility='visible'
+  if(!traveller&&!city&&(!view||view.config.restOnly)&&(!pendingFlight||zoom>=15)){settle(target);return}
+  skyline(zoom,drift)
   room.style.visibility='hidden'
   return
  }
- const motion=.026*Math.pow(Math.sin(Math.PI*t),1.34)*smooth((door-d)/520)*smooth(d/.5)
- const pose={motion,zoom,d,rect,mark,drift}
+ // The live skyline and the reprojected first streets are registered
+ // at the same zoom, down to the half-pixel centre of the selected lamp.
+ const crossing=traveller&&zoom<entry
+ if(crossing)skyline(zoom,drift)
+ room.style.opacity=crossing?String(smooth((zoom-overlap)/(entry-overlap))):''
+ const motion=(.005+.012*smooth((d-.8)/16))*Math.pow(Math.sin(Math.PI*t),1.32)*smooth((door-d)/520)*smooth(d/.68)
+ const pose={motion,zoom,d,rect,mark,drift,time:elapsed}
  if(traveller){
   traveller.draw(pose)
-  shot('dolly')
+  if(view&&d<.042&&study===null){
+   // A matched focus pull over the final four centimetres. The full mesh and
+   // measured depth are co-located here, including the asymmetric portrait lens.
+   const {phone,a,film}=frameFit(innerWidth,innerHeight)
+   const scale=zoom/findFrame(1,phone).zoom
+   const dx=drift.x*innerWidth,dy=(-drift.y-scale*(phone?.155*a/film:0))*innerHeight
+   room.style.setProperty('--capture',String(1-smooth(d/.042)))
+   room.style.setProperty('--correction','translate3d('+dx+'px,'+dy+'px,0) scale('+scale+')')
+   if(target&&room.dataset.shot!=='resolve')view.draw(elapsed)
+   shot('resolve')
+  }else shot('dolly')
  }else{
   view.draw(elapsed,d,t===1?null:pose)
   shot('court')
  }
  room.style.visibility='visible'
- if(scene.style.visibility!=='hidden'){
+ if(!crossing&&scene.style.visibility!=='hidden'){
   scene.style.visibility='hidden'
   scene.style.transform=''
  }
@@ -95,6 +125,7 @@ function settle(inside,focus=true){
  scene.style.transform=''
  scene.style.willChange=''
  scene.style.visibility=inside?'hidden':'visible'
+ room.style.opacity=''
  room.hidden=!inside
  window.inRoom=inside
  setTravel(false)
@@ -105,18 +136,18 @@ function settle(inside,focus=true){
  document.body.classList.remove('riding')
  if(inside){
   if(view){
-   view.draw(elapsed)
-   shot('court')
+   expose()
   }else if(traveller){center();paint(1)}
   else{shot('still');still()}
   hold()
  }
+ if(pendingDetail&&traveller)requestAnimationFrame(()=>{if(pendingDetail)prepareDetail(pendingDetail)})
  if(focus&&document.hasFocus())(inside?exit:enter).focus({preventScroll:true,focusVisible:false})
 }
 function ride(){
  cancelAnimationFrame(frame)
  const destination=target
- if(reduced.matches||at===+target||(!traveller&&(!view||view.config.restOnly))){settle(target);return}
+ if(reduced.matches||at===+target||(!traveller&&!pendingFlight&&(!view||view.config.restOnly))){settle(target);return}
  setTravel(true)
  center()
  scene.style.willChange='transform'
@@ -126,7 +157,12 @@ function ride(){
  const duration=destination?2020:1640
  let prev=performance.now()
  const started=prev,deltas=[]
+ // Keep touch displays within the GPU budget even on ProMotion screens.
+ const rate=settings().lite?1000/60:0
+ let next=prev
  const step=now=>{
+  if(rate&&now+1.2<next){frame=requestAnimationFrame(step);return}
+  if(rate)next=Math.max(now,next-1)+rate
   const gap=Math.max(0,now-prev)
   if(measure&&gap)deltas.push(gap)
   prev=now
@@ -134,6 +170,7 @@ function ride(){
   const dt=Math.min(40,gap)
   elapsed+=dt*.001
   at=clamp(at+(destination?1:-1)*dt/duration)
+  if(!destination&&at<.285)window.inRoom=false
   paint(at)
   if(!traveling)return
   if(at!==+target)frame=requestAnimationFrame(step)
@@ -145,7 +182,7 @@ function ride(){
    }
   }
  }
- paint(at)
+ if(at===0)room.style.visibility='hidden'
  if(traveling)frame=requestAnimationFrame(step)
 }
 function unavailable(error){
@@ -157,16 +194,55 @@ function unavailable(error){
  room.dataset.renderer=traveller?'dolly':'still'
  if(!traveling&&target)settle(true,false)
 }
+let pendingDetail
+function prepareDetail(mesh){
+ pendingDetail=mesh
+ if(!traveller)return
+ // Geometry is transferred by the same worker as the stationary scene.
+ // Never allocate another graphics pipeline in the middle of the approach.
+ if(traveling&&(!target||at>.53))return
+ pendingDetail=null
+ try{
+  traveller.detail(mesh)
+  room.dataset.detail=mesh.phone?'portrait':'landscape'
+  if(study!==null&&at<1){center();paint(at)}
+ }catch(e){
+  if(__TEST__)console.warn('Detailed lighting',String(e).slice(0,560))
+ }
+}
+let revision=0
+async function lightDetail(){
+ const active=++revision,phone=narrow()
+ if(!traveller||navigator.connection?.saveData||options?.has('cold'))return
+ try{
+  for(const i of [1,2,3,4,5,6]){
+   if(active!==revision||!traveller||narrow()!==phone)return
+   const path=keys[+phone][i],img=new Image()
+   img.decoding='async';img.fetchPriority='low'
+   img.src=path.startsWith('./')?path:'data:image/webp;base64,'+path
+   await img.decode()
+   if(active!==revision||!traveller||narrow()!==phone)return
+   if(traveling&&at>.58)await new Promise(resolve=>{
+    const resume=()=>{if(!traveling){removeEventListener('journey',resume);resolve()}}
+    addEventListener('journey',resume)
+   })
+   if(!traveller||active!==revision)return
+   traveller.improve(i,img,phone)
+   if(study!==null&&at<1){center();paint(at)}
+  }
+  room.dataset.lighting='full'
+ }catch{}
+}
 function load(){
  if(!capable||reduced.matches||options?.has('cold'))return
  if(!loading)loading=(async()=>{
   const start=performance.now()
-  view=await connect({keys,onResize:()=>{if(!traveling&&target)view?.draw(elapsed)},onLost:unavailable,restOnly:!!traveller||settings().lite})
+  view=await connect({keys,masks:route.map(entry=>entry[3]),onDetail:prepareDetail,onResize:()=>{if(!traveling&&target)view?.draw(elapsed)},onLost:unavailable,restOnly:!!traveller||pendingFlight||settings().lite})
   if(view.config.width!==innerWidth||view.config.height!==innerHeight)view.size()
   room.dataset.thread=view.thread
   room.dataset.renderer='webgl'
   if(measure&&!traveling&&at===0)report.textContent=readyTime+' · '+view.thread+' '+Math.round(performance.now()-start)+' ms'
-  if(!traveling&&target&&at===1){view.draw(elapsed);shot('court');hold()}
+  if(!traveling&&target&&at===1){expose();hold()}
   else if(study!==null&&!traveller){center();paint(at)}
  })().catch(unavailable)
  return loading
@@ -216,41 +292,61 @@ reduced.addEventListener('change',()=>{
  else hold()
  if(!reduced.matches&&!traveller)prepare()
 })
-let resizing=0
+let resizing=0,settleSize=0
 async function resize(){
  if(!initialized)return
  if(traveller){
   try{await traveller.size(settings())}
   catch{traveller=null;if(traveling)settle(target,false)}
  }
- if(traveling||study!==null&&at<1){center();paint(at)}
+ if(traveling){center();return}
+ if(study!==null&&at<1){center();paint(at)}
  else if(at===1&&!view)settle(true,false)
  if(view)view.size()
 }
 addEventListener('resize',()=>{
  cancelAnimationFrame(resizing)
- resizing=requestAnimationFrame(resize)
+ clearTimeout(settleSize)
+ resizing=requestAnimationFrame(()=>{
+  const wideChange=traveller&&traveller.isPhone()!==narrow()
+  if(traveling&&!wideChange){
+   traveller?.fit(innerWidth,innerHeight)
+   center()
+  }
+  if(wideChange){resize();lightDetail()}
+  else settleSize=setTimeout(resize,130)
+ })
 })
 async function prepare(){
  if(location.hash==='#about')go(true,true)
  // Never hold up the artwork indefinitely for an optional camera asset.
- const safety=setTimeout(()=>present('controls'),900)
+ pendingFlight=capable&&!reduced.matches&&!options?.has('full')
+ const safety=setTimeout(()=>{
+  initialized=true
+  present('controls')
+  if(target)load()
+ },900)
  try{
-  if(capable&&!reduced.matches&&!options?.has('full')){
+  if(pendingFlight){
    traveller=await travelRenderer(track,route,get('city'),settings())
    if(traveller.config.width!==innerWidth||traveller.config.height!==innerHeight)await traveller.size(settings())
    center()
    // Prime both shaders on the unshown canvas, including depth on the near keys.
-   traveller.draw({d:17,zoom:100,motion:.02,rect,mark,drift:{x:0,y:0}})
+   if(!traveling){
+    traveller.draw({d:17,zoom:100,motion:.02,rect,mark,drift:{x:0,y:0}})
+    traveller.draw({d:1480,zoom:6,motion:0,rect,mark,drift:{x:0,y:0}})
+   }
    room.dataset.motion='depth'
   }
  }catch(error){
   if(__TEST__)console.warn('Travel context',String(error).slice(0,480))
   traveller=null
  }
+ pendingFlight=false
  readyTime=Math.round(performance.now()-startTime)+' ms'
  if(measure)report.textContent=readyTime+' · '+(traveller?'depth':'direct')
  initialized=true
+ if(target&&at===1&&!view&&!traveling&&traveller){center();paint(1)}
  clearTimeout(safety)
  present('controls')
  if(study!==null){
@@ -259,6 +355,8 @@ async function prepare(){
   exit.hidden=true
   if(traveller)paint(at)
  }
+ if(pendingDetail)prepareDetail(pendingDetail)
+ if(traveller&&!options?.has('cold'))requestAnimationFrame(lightDetail)
  if(options?.has('cold')){room.dataset.renderer=traveller?'dolly':'still';return}
  if(capable&&!reduced.matches&&(target||!navigator.connection?.saveData))requestAnimationFrame(load)
  else room.dataset.renderer='still'

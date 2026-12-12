@@ -2,12 +2,12 @@ import {wind} from './wind'
 import {district} from './district'
 import {railVisibility} from './railVisibility'
 import {aim} from './path'
-import {aviation} from './aviation'
+import {night} from './night.js'
 import {
  WebGLRenderer,Scene,Mesh,ShaderMaterial,DoubleSide,Matrix4,Vector2,Texture,CanvasTexture,
  LinearFilter,LinearMipmapLinearFilter,SRGBColorSpace,NoColorSpace,SphereGeometry,BackSide,
 } from 'three'
-import {readGeometry,createCamera,region} from './geometry'
+import {createCamera,region} from './geometry'
 import {reflection,waterGLSL,waves} from './water'
 import {textureFor} from './flight'
 import {ambience} from './atmosphere'
@@ -126,8 +126,7 @@ void main(){
 }
 `
 
-export async function createCourtyard(canvas,bytes,shots,source,initial,peaks){
- const geo=await readGeometry(bytes)
+export async function createCourtyard(canvas,geo,shots,source,initial,peaks){
  const lite=initial.lite
  const renderer=new WebGLRenderer({canvas,powerPreference:'high-performance',antialias:!lite,alpha:false,stencil:false})
  renderer.debug.onShaderError=(gl,program,v,f)=>{throw new Error([gl.getProgramInfoLog(program),gl.getShaderInfoLog(v),gl.getShaderInfoLog(f)].join('\n'))}
@@ -154,26 +153,12 @@ export async function createCourtyard(canvas,bytes,shots,source,initial,peaks){
  const sky=new Mesh(new SphereGeometry(1150,24,16),new ShaderMaterial({side:BackSide,depthWrite:false,uniforms,
   vertexShader:`varying vec3 direction;void main(){direction=position;gl_Position=projectionMatrix*viewMatrix*vec4(position+cameraPosition,1.);}`,
   fragmentShader:`varying vec3 direction;uniform float travel,time;
-   ${aviation}
+   ${night}
    ${district}
-   float n(vec2 p){vec3 v=fract(p.xyx*.1367);v+=dot(v,v.zxy+19.173);return fract((v.x+v.z)*v.y);}
-   float band(vec2 p){
-    vec2 a=floor(p),b=fract(p);b=b*b*(3.-2.*b);
-    return mix(mix(n(a),n(a+vec2(1,0)),b.x),mix(n(a+vec2(0,1)),n(a+1.),b.x),b.y);
-   }
    void main(){
    vec3 v=normalize(direction);
-   float az=atan(v.x,v.y);
-   float el=asin(clamp(v.z,-1.,1.));
-   float h=smoothstep(.028,.91,el);
-   vec2 layer=vec2(az*3.81-time*.005,el*12.4+.19*sin(az*9.7));
-   float clouds=.54*band(layer)+.265*band(layer*2.4)+.12*band(layer*5.87)+.075*band(layer*14.);
-   vec3 color=mix(vec3(.059,.095,.162),vec3(.011,.022,.057),h);
-   color+=vec3(.076,.067,.042)*(clouds-.436)*exp(-2.3*abs(el-.221));
-   color+=vec3(.027,.011,.006)*exp(-14.*abs(.04-el))*(.25+clouds);
-   color=mix(color,vec3(.029,.041,.052)+(.003+clouds*.006)*smoothstep(-.16,.03,el),smoothstep(34.,283.,travel));
+   vec3 color=nightSky(v,time,travel,fwidth(asin(clamp(v.z,-1.,1.))));
    if(travel>45.)color=outerCity(cameraPosition,v,color);
-   color+=arrivals(v,time,travel,max(.00015,fwidth(el)));
    float grain=n(gl_FragCoord.xy+mod(floor(time*13.),112.))-.5;
    gl_FragColor=vec4(color+grain*.009,1.);
   }`

@@ -1,3 +1,5 @@
+import {readGeometry} from './geometry.js'
+import {precisionMesh} from './precision_masks.js'
 import {createCourtyard} from './courtyard'
 import {frameFit} from './rail'
 
@@ -19,7 +21,7 @@ async function model(data){
  if(!response.ok)throw new Error('Unable to load geometry')
  return new Uint8Array(await response.arrayBuffer())
 }
-export async function engine({canvas,config,keys,city,geometry,peaks,beforeBuild}){
+export async function engine({canvas,config,keys,city,geometry,peaks,beforeBuild,onDetail,maskSources}){
  const pictures=[],pending=[]
  const narrow=options=>+frameFit(options.width,options.height).phone
  function photographs(id){
@@ -27,11 +29,24 @@ export async function engine({canvas,config,keys,city,geometry,peaks,beforeBuild
   if(!pending[id])pending[id]=Promise.all(sources.map(decode)).then(set=>pictures[id]=set)
   return pending[id]
  }
- const [bytes,source]=await Promise.all([model(geometry),config.restOnly?null:decode(city),photographs(narrow(config)),photographs(2)])
+ const geometryRequest=model(geometry).then(readGeometry)
+ const received=[]
+ function coverage(phone){
+  return received[+phone]??(received[+phone]=model(maskSources[+phone]))
+ }
+ if(onDetail)coverage(narrow(config)).catch(()=>{})
+ function detail(geo,settings){
+  const phone=!!narrow(settings)
+  coverage(phone).then(bytes=>precisionMesh(geo.attributes.position.array,geo.index.array,phone,bytes))
+    .then(data=>onDetail?.({...data,phone})).catch(()=>{})
+ }
+ if(onDetail)geometryRequest.then(geo=>detail(geo,config)).catch(()=>{})
+ const [geo,source]=await Promise.all([geometryRequest,config.restOnly?null:decode(city),photographs(narrow(config)),photographs(2)])
  if(beforeBuild)await beforeBuild()
- const view=await createCourtyard(canvas,bytes,pictures,source,config,peaks)
+ const view=await createCourtyard(canvas,geo,pictures,source,config,peaks)
  let current=config
  async function resize(next){
+  if(onDetail&&narrow(next)!==narrow(current))detail(geo,next)
   current=next
   if(!pictures[narrow(next)])await photographs(narrow(next))
   if(current===next)view.size(next)
@@ -66,6 +81,7 @@ if(onWorker){
      resumeBuild=resolve
      self.postMessage({type:'prepared'})
     })
+    if(data.config.restOnly)data.onDetail=mesh=>self.postMessage({type:'detail',mesh},[mesh.positions.buffer,mesh.indices.buffer])
     view=await engine(data)
     self.postMessage({type:'ready'})
    }else if(data.action==='build'){

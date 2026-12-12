@@ -8,7 +8,7 @@ import {door,entry} from './rail.js'
 export function entranceCamera(width,height){
  const {phone,a,film}=frameFit(width,height)
  const cam=frameCamera(new PerspectiveCamera(),door,phone,a,film)
- cam.projectionMatrix.elements[9]=0
+ cam.projectionMatrix.elements[9]-=phone?.31*a/film:0
  cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert()
  return cam
 }
