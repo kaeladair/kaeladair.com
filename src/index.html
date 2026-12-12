@@ -1,7 +1,11 @@
 <!doctype html>
 <html lang="en">
   <head>
-    <script>document.documentElement.classList.add('assembling')</script>
+    <script>
+    document.documentElement.classList.add('assembling')
+    // Keep the static site available even if a script or request is blocked.
+    setTimeout(()=>document.documentElement.classList.remove('assembling'),5000)
+    </script>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta name="theme-color" content="#030509">
@@ -231,9 +235,13 @@ function present(part){
 for(const id of ['city','sky','thatch']){
  const image=document.getElementById(id)
  const done=()=>{present(id);if(!image.naturalWidth&&id==='city')present('lamps')}
- image.decode().then(done,done)
+ image.addEventListener('load',done,{once:true})
+ image.addEventListener('error',done,{once:true})
+ if(image.complete)done()
+ else image.decode?.().then(done,()=>{if(image.complete)done()})
 }
-document.fonts.load('500 38px Urbanist','Kael Adair').then(()=>present('lettering'),()=>present('lettering'))
+if(document.fonts)document.fonts.load('500 38px Urbanist','Kael Adair').then(()=>present('lettering'),()=>present('lettering'))
+else present('lettering')
 const smallScreen=matchMedia('(pointer:coarse)')
 const overlookJobs=[],overlookLayouts=[]
 let overlookPending=false,overlookResize,overlookSize=''
@@ -975,9 +983,11 @@ place()
 })()
 </script><section id="room" hidden aria-hidden="true" tabindex="-1" role="region" aria-label="Kael Adair. I write software for drones. My workspace, overlooking the courtyard at night.">
   <img id="transport" alt="" decoding="async">
+  <canvas aria-hidden="true" id="dolly"></canvas>
   <canvas aria-hidden="true" id="court"></canvas>
   <button type="button" id="exitRoom" aria-label="Home" hidden>Home</button>
 </section>
+<script id="route" type="application/json">ROUTE</script>
 <script id="lights" type="application/json">LIGHTS</script>
 <script type="application/octet-stream" id="geometry" data-src="./assets/court.mesh.gz"></script>
 <script type="text/plain" id="engine" data-src="./assets/engine.js"></script>

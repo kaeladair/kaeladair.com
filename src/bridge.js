@@ -2,20 +2,37 @@
 // one pending frame at most so a slower GPU never builds up a playback queue.
 export function settings(){
  return {width:innerWidth,height:innerHeight,dpr:window.devicePixelRatio||1,
+   restOnly:matchMedia('(pointer:coarse)').matches||innerWidth<700||(__TEST__&&new URLSearchParams(location.search).has('lite')),
    lite:matchMedia('(pointer:coarse)').matches||innerWidth<700||(__TEST__&&new URLSearchParams(location.search).has('lite'))}
 }
 const get=id=>document.getElementById(id)
+function onDeck(){
+ return !document.hidden&&window.inRoom&&!document.body.classList.contains('riding')
+}
+function awaitDeck(){
+ if(onDeck())return Promise.resolve()
+ return new Promise(resolve=>{
+  function sync(){
+   if(!onDeck())return
+   removeEventListener('journey',sync)
+   document.removeEventListener('visibilitychange',sync)
+   resolve()
+  }
+  addEventListener('journey',sync)
+  document.addEventListener('visibilitychange',sync)
+ })
+}
 const resource=document.getElementById('engine')
 let link=resource.dataset.src
 if(!link)link=URL.createObjectURL(new Blob([resource.textContent],{type:'text/javascript'}))
 else link=new URL(link,document.baseURI).href
 
-export async function connect({keys,onResize,onLost}){
+export async function connect({keys,onResize,onLost,restOnly}){
  const mesh=get('geometry')
  const image=get('city')
  const absolute=data=>data.startsWith('./')?new URL(data,document.baseURI).href:'data:image/webp;base64,'+data
  const geometry=mesh.dataset.src?new URL(mesh.dataset.src,document.baseURI).href:Uint8Array.from(atob(mesh.textContent),v=>v.charCodeAt(0))
- const params={geometry,keys:keys.map(list=>list.map(absolute)),city:image.src,peaks:get('lamps').textContent,config:settings()}
+ const params={geometry,keys:keys.map((list,i)=>(restOnly&&i<2?list.slice(0,1):list).map(absolute)),city:image.src,peaks:restOnly?'':get('lamps').textContent,config:{...settings(),restOnly}}
  let canvas=get('court')
  const canOffload=typeof Worker==='function'&&typeof canvas.transferControlToOffscreen==='function'&&typeof OffscreenCanvas==='function'
  if(canOffload&& !(__TEST__&&new URLSearchParams(location.search).has('mainthread'))){
@@ -34,7 +51,15 @@ export async function connect({keys,onResize,onLost}){
     const fail=reason=>{worker.terminate();if(started)onLost(reason);else reject(reason)}
     worker.onerror=e=>fail(new Error(e.message||'Offscreen rendering unavailable'))
     worker.onmessage=({data})=>{
-     if(data.type==='ready'){started=true;resolve({draw,size,thread:'worker',config:params.config})}
+     if(data.type==='prepared'){
+      const resume=()=>{
+       if(document.body.classList.contains('riding'))return
+       removeEventListener('journey',resume)
+       worker.postMessage({action:'build'})
+      }
+      addEventListener('journey',resume)
+      resume()
+     }else if(data.type==='ready'){started=true;resolve({draw,size,thread:'worker',config:params.config})}
      else if(data.type==='drew'){
       busy=false
       if(queued){let args=queued;queued=null;draw(...args)}
@@ -53,13 +78,14 @@ export async function connect({keys,onResize,onLost}){
   }
  }
  // Via the same engine, support browsers without offscreen WebGL.
+ if(params.config.lite&&restOnly)await awaitDeck()
  if(!window.CourtyardEngine)await new Promise((resolve,reject)=>{
   const tag=document.createElement('script')
   tag.onload=resolve;tag.onerror=reject;tag.src=link
   document.head.append(tag)
  })
- params.config=settings()
- const view=await window.CourtyardEngine.engine({...params,canvas})
+ params.config={...settings(),restOnly}
+ const view=await window.CourtyardEngine.engine({...params,canvas,beforeBuild:params.config.lite&&restOnly?awaitDeck:null})
  canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();onLost(e)})
  let pending=null,drawing=false
  async function draw(...args){
@@ -75,5 +101,5 @@ export async function connect({keys,onResize,onLost}){
   }catch(error){onLost(error)}
   finally{drawing=false}
  }
- return {draw,size:()=>view.resize(settings()).then(onResize),thread:'main',config:params.config}
+ return {draw,size:()=>view.resize(settings()).then(onResize).catch(onLost),thread:'main',config:params.config}
 }

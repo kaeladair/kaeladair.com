@@ -96,3 +96,41 @@ test('the compact and detailed cameras have the same optical coordinates',()=>{
   }
  }
 })
+
+import {measureKey,travelLens,reproject} from '../src/camera.js'
+import {unpackRange} from '../src/unpack_range.js'
+import {gunzipSync} from 'node:zlib'
+import {viewMatrix} from '../src/flight.js'
+test('startup lens agrees with Three.js on both curves',()=>{
+ for(const [w,h] of [[320,568],[390,844],[768,1024],[1280,720],[2560,1600],[3440,1440]]){
+  const {phone}=frameFit(w,h)
+  for(let i=0;i<distances.length;i++){
+   const key=measureKey(i,phone),keyFrame=rays(depthLens(i,phone))
+   for(let j=0;j<16;j++)assert.ok(Math.abs(key[j]-keyFrame.elements[j])<1e-9)
+   for(const d of [0,distances[i],distances[i]*1.01+.01,450,612,850,1150,2410]){
+    const drift={x:-.082,y:.013}
+    const scene=groundLens(w,h,d,drift),travel=travelLens(w,h,d,drift)
+    const projected=viewMatrix(scene).multiply(keyFrame).elements
+    const compact=reproject(travel,key,new Float64Array(16))
+    for(let j=0;j<16;j++)assert.ok(Math.abs(compact[j]-projected[j])<1e-8)
+   }
+  }
+ }
+})
+test('compact route, startup and depth budget',async()=>{
+ const route=JSON.parse(page.match(/id="route" type="application\/json">([^<]+)</)[1])
+ for(const [i,p] of route.entries()){
+  const [sheet,mesh,still]=await Promise.all(p.map(url=>readFile('public/'+url.split('?')[0])))
+  assert.ok(mesh.length+sheet.length+still.length<(i?460000:825000))
+  const raw=gunzipSync(mesh)
+  const z=unpackRange(raw,!!i)
+  assert.equal(z.length,(i?113*201:193*145)*distances.length)
+  // No rooftop can approach the camera on either path at the eighth key.
+  const stride=z.length/distances.length
+  const closest=Math.min(...z.subarray(stride*7,stride*8))
+  assert.ok(2**(closest/4096-4)>1,'near obstruction at 8 m')
+ }
+ const bundle=await readFile('public/assets/courtyard.js')
+ assert.ok(bundle.length<48000)
+ assert.ok(!page.includes('>ROUTE<'))
+})

@@ -1,5 +1,7 @@
 import {BufferGeometry,BufferAttribute,PerspectiveCamera,Vector3} from 'three'
-export const eye=[2.3131070727637235,-2.729308448338874,1.145], direction=[-.38,Math.sqrt(1-.38*.38),0]
+import {eye} from './rail.js'
+export {eye}
+export const direction=[-.38,Math.sqrt(1-.38*.38),0]
 export function createCamera(){
  const camera=new PerspectiveCamera(Math.atan(470.5/920)*360/Math.PI,1672/941,.035,170)
  camera.up.set(0,0,1)

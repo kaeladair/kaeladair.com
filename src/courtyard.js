@@ -1,3 +1,4 @@
+import {wind} from './wind'
 import {district} from './district'
 import {railVisibility} from './railVisibility'
 import {aim} from './path'
@@ -26,23 +27,10 @@ varying vec3 nrm;
 
 varying float typeId;
 varying vec3 diffuse;
+${wind}
 void main(){
- vec3 pos=position;
+ vec3 pos=bendPlant(position,kind,time);
  typeId=kind;
-
- if(abs(kind-2.)<.25){
-  float t=time*.57;
-  float flex=smoothstep(5.,16.,pos.z);
-  float breeze=.069*sin(t+pos.x*.59)+.026*sin(2.1*t+pos.y*2.6+pos.z*1.3)+.023*sin(.37*t+pos.y*.3);
-  pos.x+=breeze*flex;
-  pos.y+=.052*flex*cos(t*.79-pos.x*.6);
-  pos.z+=.026*flex*sin(t*2.47+pos.y*1.27+pos.z*1.36);
- }
- if(abs(kind-4.)<.25){
-  float f=smoothstep(.13,1.58,pos.z);
-  pos.x+=f*(.008*sin(time*1.54+pos.y*4.+pos.x)+.004*sin(time*2.64+pos.x*4.1));
-  pos.z+=f*.006*sin(time*.71+pos.y*3.5);
- }
  undeformed=position;wp=pos;diffuse=surface;nrm=normal;
  gl_Position=projectionMatrix*modelViewMatrix*vec4(pos,1.);
 }
@@ -106,8 +94,13 @@ void main(){
   c=mix(light,terminal(p,light,t,crtMap),1.-smoothstep(4.,22.,travel));
  }else if(k==4||k==5){
   float sun=abs(dot(n,normalize(vec3(.1,-.44,.83))));
-  c*=.916+.147*sun+.041*sin(4.4*p.x+3.18*p.y+t*1.17);
-  c+=vec3(.012,.026,.017)*sun;
+  float sway=clamp(dot(wp-undeformed,vec3(3.5,-2.2,4.1)),-.047,.047);
+  c*=.948+.137*sun+sway;
+  float fresnel=pow(1.-clamp(abs(dot(n,ray)),.0,1.),2.);
+  float rim=pow(max(0.,dot(reflect(ray,n),normalize(vec3(-.63,-.33,.62)))),14.);
+  float spill=smoothstep(.32,2.,p.z)*(1.-smoothstep(-.35,.12,p.x));
+  c+=vec3(.006,.012,.008)*sun+vec3(.018,.022,.014)*spill*sun;
+  c+=vec3(.032,.053,.059)*(rim+.22*fresnel)+diffuse*(.025+.076*spill)*(.36+.64*sun);
  }else if(k==6){
   float h=sin(p.z*3.9+.41*t)*.19+sin(t*1.94+21.*p.x)*.024;
   float glint=pow(abs(dot(n,normalize(vec3(-.116+h,-.804,.618)))),24.);
@@ -151,12 +144,13 @@ export async function createCourtyard(canvas,bytes,shots,source,initial,peaks){
  const mat=new ShaderMaterial({uniforms,side:DoubleSide,vertexShader:vert,fragmentShader:frag})
  const structure=new Mesh(geo,[mat]);structure.frustumCulled=false
  const vapour=steam(time)
- const city=basin(uniforms)
- const vehicles=lateTraffic(uniforms)
- scene.add(vehicles.fleet)
+ const city=initial.restOnly?null:basin(uniforms)
+ const vehicles=initial.restOnly?null:lateTraffic(uniforms)
+ if(vehicles)scene.add(vehicles.fleet)
  const projected=projectors(renderer,geo,shots,lite,rail)
- const blur=shutter(renderer,source,lite,peaks,scene,uniforms.travel)
- scene.add(structure,vapour,city)
+ const blur=initial.restOnly?null:shutter(renderer,source,lite,peaks,scene,uniforms.travel)
+ scene.add(structure,vapour)
+ if(city)scene.add(city)
  const sky=new Mesh(new SphereGeometry(1150,24,16),new ShaderMaterial({side:BackSide,depthWrite:false,uniforms,
   vertexShader:`varying vec3 direction;void main(){direction=position;gl_Position=projectionMatrix*viewMatrix*vec4(position+cameraPosition,1.);}`,
   fragmentShader:`varying vec3 direction;uniform float travel,time;
@@ -193,7 +187,7 @@ export async function createCourtyard(canvas,bytes,shots,source,initial,peaks){
   const w=Math.round(width*dpr),h=Math.round(height*dpr)
   screenHeight=h
   renderer.setSize(w,h,false)
-  blur.size(w,h,width,height)
+  blur?.size(w,h,width,height)
   uniforms.bakeSize.value.set(w,h)
   const next=frameFit(width,height)
   if(!shots[+next.phone])return
@@ -220,15 +214,16 @@ export async function createCourtyard(canvas,bytes,shots,source,initial,peaks){
   mirror.update(camera,d)
   projected.update(d,phone,uniforms)
   uniforms.screenHeight.value=Math.min(screenHeight,1160)
-  city.visible=d>3.4
-  vehicles.update(seconds,d)
+  if(city)city.visible=d>3.4
+  vehicles?.update(seconds,d)
   structure.visible=d<2950
   vapour.visible=d<8.
-  if(travel&&d>.205)blur.render(scene,camera,d,travel.motion,travel.zoom,travel.mark,travel.rect)
+  if(blur&&travel&&d>.205)blur.render(scene,camera,d,travel.motion,travel.zoom,travel.mark,travel.rect)
   else renderer.render(scene,camera)
  }
  size(initial)
- if(!fit)return {draw,size,renderer,scene,camera,structure}
+ if(initial.restOnly&&fit)draw(0)
+ if(!fit||initial.restOnly)return {draw,size,renderer,scene,camera,structure}
  draw(0)
  const middle={x:initial.width/2,y:initial.height/2}
  draw(0,60,{motion:.04,zoom:13,mark:middle,rect:{left:0,top:0,width:initial.width,height:initial.height}})

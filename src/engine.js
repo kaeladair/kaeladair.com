@@ -19,14 +19,16 @@ async function model(data){
  if(!response.ok)throw new Error('Unable to load geometry')
  return new Uint8Array(await response.arrayBuffer())
 }
-export async function engine({canvas,config,keys,city,geometry,peaks}){
+export async function engine({canvas,config,keys,city,geometry,peaks,beforeBuild}){
  const pictures=[],pending=[]
  const narrow=options=>+frameFit(options.width,options.height).phone
  function photographs(id){
-  if(!pending[id])pending[id]=Promise.all(keys[id].map(decode)).then(set=>pictures[id]=set)
+  const sources=id!==2&&config.restOnly?keys[id].slice(0,1):keys[id]
+  if(!pending[id])pending[id]=Promise.all(sources.map(decode)).then(set=>pictures[id]=set)
   return pending[id]
  }
- const [bytes,source]=await Promise.all([model(geometry),decode(city),photographs(narrow(config)),photographs(2)])
+ const [bytes,source]=await Promise.all([model(geometry),config.restOnly?null:decode(city),photographs(narrow(config)),photographs(2)])
+ if(beforeBuild)await beforeBuild()
  const view=await createCourtyard(canvas,bytes,pictures,source,config,peaks)
  let current=config
  async function resize(next){
@@ -55,13 +57,20 @@ export async function engine({canvas,config,keys,city,geometry,peaks}){
  return {resize,draw:view.draw,presented}
 }
 if(onWorker){
- let view
+ let view,resumeBuild
  self.onmessage=async({data})=>{
   try{
    if(data.action==='start'){
     data.canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();self.postMessage({type:'lost'})})
+    data.beforeBuild=()=>new Promise(resolve=>{
+     resumeBuild=resolve
+     self.postMessage({type:'prepared'})
+    })
     view=await engine(data)
     self.postMessage({type:'ready'})
+   }else if(data.action==='build'){
+    resumeBuild?.()
+    resumeBuild=null
    }else if(data.action==='size'){
     await view.resize(data.config)
     self.postMessage({type:'sized'})

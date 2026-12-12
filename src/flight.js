@@ -3,7 +3,8 @@ import {PerspectiveCamera,Vector3,Matrix4,WebGLRenderTarget,DepthTexture,Unsigne
 import {eye} from './geometry.js'
 const R=Math.PI/180
 const temp=new Vector3()
-export const distances=[0,.22,.62,1,1.45,2.9,5,8,12,17,23,32,45,65,97,146,224,340]
+import {distances} from './rail.js'
+export {distances}
 import {optics,clamp} from './rail.js'
 export {clamp,smooth,frameFit} from './rail.js'
 export function frameCamera(cam,d,phone,ratio,film=1){
@@ -64,7 +65,7 @@ export function projectors(renderer,geometry,photographs,lite=false,rail){
   const inactive=1-Number(phone)
   if(refs[inactive]){
    for(const shot of refs[inactive]){
-    shot.target.dispose()
+    shot.target?.dispose()
     shot.tex.dispose()
    }
    refs[inactive]=null
@@ -78,6 +79,11 @@ export function projectors(renderer,geometry,photographs,lite=false,rail){
    cam.near=Math.max(.16,d*.023)
    cam.updateProjectionMatrix()
    cam.projectionMatrix.elements[9]=shift
+   if(shots.length===1){
+    const light=textureFor(img,true)
+    renderer.initTexture(light)
+    return {matrix:viewMatrix(cam),tex:light,occlusion:null,target:null,nf:[cam.near,cam.far]}
+   }
    const [wt,ht]=projectorSize(phone,i,r)
    const w=lite?Math.round(wt*.81):wt,h=lite?Math.round(ht*.81):ht
    const depth=new DepthTexture(w,h,UnsignedShortType)
@@ -106,7 +112,7 @@ export function projectors(renderer,geometry,photographs,lite=false,rail){
    let i=0
    while(i<set.length-2&&distances[i+1]<d)i++
    put(set,i,0,u)
-   put(set,i+1,1,u)
+   put(set,set.length>1?i+1:i,1,u)
    const t=clamp((d-distances[i])/(distances[i+1]-distances[i]))
    u.fraction.value=t
    u.travel.value=d
@@ -136,8 +142,11 @@ vec4 shine(vec3 q,mat4 projector,sampler2D radiant,sampler2D shadow,vec2 limits)
  return vec4(texture2D(radiant,vec2(uv.x,1.-uv.y),-.15).rgb,ok*quality);
 }
 vec3 exposure(vec3 pos,vec3 n,vec3 albedo){
+ if(travel<.001){
+  vec4 st=key0*vec4(pos,1.);
+  return texture2D(light0,vec2(.5)+vec2(.5,-.5)*st.xy/st.w,-.15).rgb;
+ }
  vec4 a=shine(pos,key0,light0,depth0,range0);
- if(travel<.001)return a.rgb;
  vec4 b=shine(pos,key1,light1,depth1,range1);
  // View-dependent reflections and edge disocclusions move continuously.
  float x=(1.-fraction)*a.a,y=fraction*b.a;

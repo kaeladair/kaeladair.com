@@ -66,10 +66,31 @@ float shadowFan(vec2 pp,float t){
  float mask=softnoise(pp*vec2(2.71,2.22)+.027*vec2(sin(w),cos(w*.86)));
  return clamp(.35*rays+.71*mask+.13*softnoise(pp*5.41)-.13,0.,1.);
 }
+// Two spaced headlights rake the rough plaster in the same direction as
+// their visible reflection. Frond shadows briefly sharpen at the jamb.
+float movingFronds(vec2 p,float phase,float t){
+ vec2 q=p-vec2(-.46-.81*phase,-.22);
+ q.x+=.23*q.y;
+ float a=atan(q.y,q.x);
+ float r=length(q);
+ float ripple=.032*sin(1.55*t+.8*r)+.024*sin(.73*t-2.9*r);
+ float blade=sin(24.*(a+ripple)+.67*sin(10.7*a)+.94*r);
+ float tips=smoothstep(.32,.77,r)*(1.-smoothstep(1.31,2.63,r));
+ return tips*smoothstep(-.59,.89,blade)*(.67+.26*sin(a*6.3));
+}
 vec3 illumination(vec3 c,vec3 p,vec3 n,vec3 ray,float t,int k,float nearAmount){
  if(travel>23.)return c;
  vec3 warm=vec3(1.,.547,.249);
  float h=headlights(p,t);
+ if(k==16&&h>.014&&p.y<1.87&&p.z<3.2){
+   float phase=clamp(passing(t)-1.4,-2.2,1.91);
+   vec2 plaster=p.xz-vec2(.38*p.y,-.14*p.y);
+   float silhouette=.63*movingFronds(plaster,phase,t)+.37*movingFronds(plaster,phase-.42,t);
+   float sweep=exp(-.77*pow(abs(p.z-1.36+.1*p.x),2.));
+   float shade=h*sweep;
+   c+=vec3(.081,.062,.037)*shade*(1.-.91*silhouette);
+   c*=1.-.18*shade*silhouette;
+ }
  float lampPower=.992+.004*sin(.72*t+2.2)+.002*sin(1.69*t)+.001*sin(t*3.13);
  float screenPower=.911+.056*sin(.81*t+.06*sin(3.7*t))+.03*sin(t*.31+.98);
  // Glowing screen, readings and the small warm pool under the task lamp.

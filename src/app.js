@@ -1,23 +1,33 @@
 import {connect,settings} from './bridge'
 import {clamp,smooth,frameFit,findFrame,entry,door} from './rail'
+import {framing} from './rail'
+import {travelRenderer} from './dolly'
 const get=id=>document.getElementById(id)
 const room=get('room'),enter=get('mark'),exit=get('exitRoom'),scene=get('scene'),bake=get('transport')
-const keys=JSON.parse(get('lights').textContent)
+const track=get('dolly')
+const keys=JSON.parse(get('lights').textContent),route=JSON.parse(get('route').textContent)
 const reduced=matchMedia('(prefers-reduced-motion:reduce)')
 const narrow=()=>frameFit(innerWidth,innerHeight).phone
-present('controls')
 const options=__TEST__?new URLSearchParams(location.search):null
 const study=options?.get('at')??null
 const measure=__TEST__&&options.has('metrics')
 const report=measure?document.createElement('output'):null
+const startTime=performance.now()
+const capable=!!window.WebGL2RenderingContext&&!!window.DecompressionStream
+function setTravel(active){
+ traveling=active
+ if(active)document.body.classList.add('riding')
+ else document.body.classList.remove('riding')
+ window.dispatchEvent(new Event('journey'))
+}
 if(measure){
- report.style.cssText='position:fixed;top:2px;left:8px;z-index:16;color:white;background:#1119;font:13px monospace;padding:4px'
- report.textContent='Preparing geometry'
+ report.style.cssText='position:fixed;top:2px;left:8px;z-index:16;color:white;background:#1119;font:12px monospace;padding:4px'
+ report.textContent='Preparing first view'
  document.body.append(report)
 }
-let view,loading,failed=false,at=0,target=false,frame=0,last=0,elapsed=0,mark,rect,traveling=false
-const still=()=>{
- const data=keys[+narrow()][0]
+let view,traveller,loading,at=0,target=false,frame=0,last=0,elapsed=0,mark,rect,traveling=false,initialized=false,readyTime=''
+function still(){
+ const data=route[+narrow()][2]
  const url=data.startsWith('./')?data:'data:image/webp;base64,'+data
  if(bake.getAttribute('src')!==url)bake.src=url
 }
@@ -25,7 +35,7 @@ function center(){
  scene.style.transform=''
  const box=get('distance').getBoundingClientRect()
  rect={left:box.left,top:box.top,width:box.width,height:box.height}
- mark={x:parseFloat(enter.style.left)||innerWidth*.46,y:parseFloat(enter.style.top)||innerHeight*.545}
+ mark={x:rect.left+rect.width*975.5/2172,y:rect.top+rect.height*350.5/724}
  scene.style.transformOrigin=mark.x+'px '+mark.y+'px'
 }
 function hold(){
@@ -34,7 +44,7 @@ function hold(){
  if(document.hidden||!view||at!==1||!target||reduced.matches)return
  const run=now=>{
   if(document.hidden||traveling||!target||!view)return
-  if(!last||now-last>=29){
+  if(!last||now-last>=31){
    elapsed+=last?Math.min(.08,.001*(now-last)):0;last=now
    view.draw(elapsed)
   }
@@ -42,103 +52,122 @@ function hold(){
  }
  frame=requestAnimationFrame(run)
 }
+function shot(mode){
+ if(room.dataset.shot!==mode)room.dataset.shot=mode
+}
 function paint(t){
+ try{renderPose(t)}catch(error){
+  if(__TEST__)console.warn('Camera',String(error).slice(0,240))
+  traveller=null
+  settle(target,false)
+ }
+}
+function renderPose(t){
  const {zoom,city,d}=findFrame(t,narrow())
- const k=smooth(t/.51)
- const drift={x:(mark.x/innerWidth-.5)*(1-k),y:(.5-mark.y/innerHeight)*(1-k)}
- if(city||!view){
-  const x=(innerWidth*.5-mark.x)*k,y=(innerHeight*.5-mark.y)*k
+ const drift=framing(mark,innerWidth,innerHeight,t)
+ const covered=traveller?zoom>=3.84:!city&&view&&!view.config.restOnly
+ if(!covered){
+  if(!traveller&&!city&&(!view||view.config.restOnly)){settle(target);return}
+  const x=(innerWidth*.5-mark.x)+drift.x*innerWidth,y=(innerHeight*.5-mark.y)-drift.y*innerHeight
   scene.style.transform='translate3d('+x+'px,'+y+'px,0) scale('+zoom+')'
+  scene.style.visibility='visible'
   room.style.visibility='hidden'
-  if(view&&t>.23)view.draw(elapsed,door,{motion:0,zoom:entry,rect,mark,drift})
+  return
+ }
+ const motion=.026*Math.pow(Math.sin(Math.PI*t),1.34)*smooth((door-d)/520)*smooth(d/.5)
+ const pose={motion,zoom,d,rect,mark,drift}
+ if(traveller){
+  traveller.draw(pose)
+  shot('dolly')
  }else{
-  const motion=.016*Math.pow(Math.sin(Math.PI*t),1.34)*smooth((entry*1.5-d/door*entry)/(entry*.66))
-  view.draw(elapsed,d,t===1?null:{motion,zoom,rect,mark,drift})
-  room.style.visibility='visible'
+  view.draw(elapsed,d,t===1?null:pose)
+  shot('court')
+ }
+ room.style.visibility='visible'
+ if(scene.style.visibility!=='hidden'){
+  scene.style.visibility='hidden'
+  scene.style.transform=''
  }
 }
 function settle(inside,focus=true){
  cancelAnimationFrame(frame)
- traveling=false
  at=+inside;target=inside
  scene.style.transform=''
  scene.style.willChange=''
+ scene.style.visibility=inside?'hidden':'visible'
  room.hidden=!inside
  window.inRoom=inside
+ setTravel(false)
  room.style.visibility=inside?'visible':'hidden'
  enter.hidden=inside
  exit.hidden=!inside
  document.body.classList.toggle('entered',inside)
  document.body.classList.remove('riding')
  if(inside){
-  if(!view)still()
-  view?.draw(elapsed);hold()
+  if(view){
+   view.draw(elapsed)
+   shot('court')
+  }else if(traveller){center();paint(1)}
+  else{shot('still');still()}
+  hold()
  }
  if(focus&&document.hasFocus())(inside?exit:enter).focus({preventScroll:true,focusVisible:false})
 }
 function ride(){
  cancelAnimationFrame(frame)
  const destination=target
- if(reduced.matches||failed||at===+target||(!view&&!target&&at===1)){settle(target);return}
- traveling=true
+ if(reduced.matches||at===+target||(!traveller&&(!view||view.config.restOnly))){settle(target);return}
+ setTravel(true)
  center()
- document.body.classList.add('riding')
  scene.style.willChange='transform'
  enter.hidden=exit.hidden=true
  room.hidden=false
  window.inRoom=true
- const light=settings().lite
- const duration=destination?(light?2030:2100):(light?1430:1590)
+ const duration=destination?2020:1640
  let prev=performance.now()
  const started=prev,deltas=[]
  const step=now=>{
-  const dt=Math.min(38,Math.max(0,now-prev))
-  if(measure&&now>prev)deltas.push(now-prev)
+  const gap=Math.max(0,now-prev)
+  if(measure&&gap)deltas.push(gap)
   prev=now
+  // Skip elapsed wall time on an interruption, never fast-forward the shot.
+  const dt=Math.min(40,gap)
   elapsed+=dt*.001
-  // Move immediately under the tap. On a genuinely cold connection the
-  // optical approach has extra runway while GPU resources arrive.
-  const next=at+(destination?1:-1)*dt/duration
-  if(!view&&destination&&next>.205){
-   const limit=narrow()?.341:.332
-   at=limit-(limit-Math.max(at,.205))*Math.exp(-dt/455)
-  }else at=clamp(next)
+  at=clamp(at+(destination?1:-1)*dt/duration)
   paint(at)
+  if(!traveling)return
   if(at!==+target)frame=requestAnimationFrame(step)
   else{
    settle(destination)
    if(measure){
     deltas.sort((a,b)=>a-b)
-    report.textContent=Math.round(prev-started)+' ms · '+deltas.length+' frames · p95 '+Math.round(deltas[Math.floor(deltas.length*.95)])+' ms · max '+Math.round(deltas.at(-1))+' ms'
+    report.textContent=readyTime+' · '+Math.round(prev-started)+' ms · '+deltas.length+' frames · p95 '+Math.round(deltas[Math.floor(deltas.length*.95)])+' · max '+Math.round(deltas.at(-1))
    }
   }
  }
  paint(at)
- frame=requestAnimationFrame(step)
-}
-function redraw(){
- if(!view)return
- if(traveling||(study!==null&&at<1)){center();paint(at)}
- else if(at===1)view.draw(elapsed)
+ if(traveling)frame=requestAnimationFrame(step)
 }
 function unavailable(error){
- console.warn('Static courtyard',String(error).slice(0,180))
- failed=true;view=null
- room.dataset.renderer='still'
- settle(target,false)
+ if(__TEST__)console.warn('Static courtyard',String(error).slice(0,360))
+ view=null
+ loading=null
+ const previous=get('court')
+ previous.replaceWith(previous.cloneNode(false))
+ room.dataset.renderer=traveller?'dolly':'still'
+ if(!traveling&&target)settle(true,false)
 }
 function load(){
+ if(!capable||reduced.matches||options?.has('cold'))return
  if(!loading)loading=(async()=>{
-  if(!window.WebGL2RenderingContext||!window.DecompressionStream)throw new Error('WebGL 2 and gzip required for live view')
   const start=performance.now()
-  view=await connect({keys,onResize:redraw,onLost:unavailable})
+  view=await connect({keys,onResize:()=>{if(!traveling&&target)view?.draw(elapsed)},onLost:unavailable,restOnly:!!traveller||settings().lite})
   if(view.config.width!==innerWidth||view.config.height!==innerHeight)view.size()
   room.dataset.thread=view.thread
   room.dataset.renderer='webgl'
-  if(measure)report.textContent=view.thread+' · ready in '+Math.round(performance.now()-start)+' ms'
-  if(study!==null){
-   cancelAnimationFrame(frame);center();at=clamp(parseFloat(study));exit.hidden=true;paint(at)
-  }else if(!traveling&&target){view.draw(elapsed);hold()}
+  if(measure&&!traveling&&at===0)report.textContent=readyTime+' · '+view.thread+' '+Math.round(performance.now()-start)+' ms'
+  if(!traveling&&target&&at===1){view.draw(elapsed);shot('court');hold()}
+  else if(study!==null&&!traveller){center();paint(at)}
  })().catch(unavailable)
  return loading
 }
@@ -152,7 +181,7 @@ function go(entering,immediate=false){
  if(entering||at>0)document.body.classList.add('entered')
  if(immediate)settle(entering,false)
  else ride()
- if(entering)load()
+ if(entering&&initialized)load()
 }
 function change(inside){
  if(inside===target)return
@@ -172,18 +201,71 @@ function historyChanged(){
 addEventListener('popstate',historyChanged)
 addEventListener('hashchange',historyChanged)
 document.addEventListener('visibilitychange',()=>{
- if(document.hidden)return
+ if(document.hidden){cancelAnimationFrame(frame);return}
  if(traveling)ride()
- else if(at===1&&target)hold()
+ else if(at===1&&target)settle(true,false)
 })
-reduced.addEventListener('change',()=>{if(traveling)settle(target);else hold()})
+addEventListener('pageshow',event=>{
+ if(event.persisted&&!document.hidden){
+  if(traveling)ride()
+  else if(target)settle(true,false)
+ }
+})
+reduced.addEventListener('change',()=>{
+ if(traveling)settle(target)
+ else hold()
+ if(!reduced.matches&&!traveller)prepare()
+})
 let resizing=0
+async function resize(){
+ if(!initialized)return
+ if(traveller){
+  try{await traveller.size(settings())}
+  catch{traveller=null;if(traveling)settle(target,false)}
+ }
+ if(traveling||study!==null&&at<1){center();paint(at)}
+ else if(at===1&&!view)settle(true,false)
+ if(view)view.size()
+}
 addEventListener('resize',()=>{
  cancelAnimationFrame(resizing)
- resizing=requestAnimationFrame(()=>{
-  if(!view){if(at===1)still();return}
-  view.size()
- })
+ resizing=requestAnimationFrame(resize)
 })
-if(location.hash==='#about'||study!==null)go(true,true)
-else if(!navigator.connection?.saveData)requestAnimationFrame(load)
+async function prepare(){
+ if(location.hash==='#about')go(true,true)
+ // Never hold up the artwork indefinitely for an optional camera asset.
+ const safety=setTimeout(()=>present('controls'),900)
+ try{
+  if(capable&&!reduced.matches&&!options?.has('full')){
+   traveller=await travelRenderer(track,route,get('city'),settings())
+   if(traveller.config.width!==innerWidth||traveller.config.height!==innerHeight)await traveller.size(settings())
+   center()
+   // Prime both shaders on the unshown canvas, including depth on the near keys.
+   traveller.draw({d:17,zoom:100,motion:.02,rect,mark,drift:{x:0,y:0}})
+   room.dataset.motion='depth'
+  }
+ }catch(error){
+  if(__TEST__)console.warn('Travel context',String(error).slice(0,480))
+  traveller=null
+ }
+ readyTime=Math.round(performance.now()-startTime)+' ms'
+ if(measure)report.textContent=readyTime+' · '+(traveller?'depth':'direct')
+ initialized=true
+ clearTimeout(safety)
+ present('controls')
+ if(study!==null){
+  go(true,true)
+  cancelAnimationFrame(frame);center();at=clamp(Number(study))
+  exit.hidden=true
+  if(traveller)paint(at)
+ }
+ if(options?.has('cold')){room.dataset.renderer=traveller?'dolly':'still';return}
+ if(capable&&!reduced.matches&&(target||!navigator.connection?.saveData))requestAnimationFrame(load)
+ else room.dataset.renderer='still'
+}
+track.addEventListener('webglcontextlost',event=>{
+ event.preventDefault();traveller=null
+ if(traveling||target)settle(target,false)
+})
+track.addEventListener('webglcontextrestored',()=>{if(!traveling)prepare()})
+prepare().catch(error=>{present('controls');unavailable(error)})

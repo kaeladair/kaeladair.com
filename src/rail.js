@@ -13,6 +13,12 @@ export function optics(d,phone){
  const lens=(phone?21.62:36*920/1672)*Math.pow(1+d/(44+.032*d),.48)*(phone?1+.55*d/(24+d):1)
  return {s,h,lens}
 }
+export const eye=[2.3131070727637235,-2.729308448338874,1.145]
+export const distances=[0,.22,.62,1,1.45,2.9,5,8,12,17,23,32,45,65,97,146,224,340]
+export function framing(mark,width,height,t){
+ const remaining=1-smooth(t/.51)
+ return {x:(mark.x/width-.5)*remaining,y:(.5-mark.y/height)*remaining}
+}
 export const door=2410,entry=5.74
 function perspectiveSpan(d,phone){
  const {s,h,lens}=optics(d,phone)
