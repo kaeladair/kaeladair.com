@@ -84,9 +84,8 @@ export async function connect({keys,masks,onResize,onLost,restOnly,onDetail,onLi
   // Parsing and all WebGL work still wait until the camera reaches the pool.
   await awaitDeck(true)
   const external=typeof geometry==='string'&&!navigator.connection?.saveData
-  const bytes=external&&fetch(geometry,{priority:'low'}).then(r=>r.ok?r.arrayBuffer():null).catch(()=>null)
+  const data=external&&await fetch(geometry,{priority:'low'}).then(r=>r.ok?r.arrayBuffer():null).catch(()=>null)
   await awaitDeck()
-  const data=await bytes
   if(data)params.geometry=new Uint8Array(data)
  }
  if(!window.CourtyardEngine)await new Promise((resolve,reject)=>{

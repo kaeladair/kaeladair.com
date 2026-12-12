@@ -11,7 +11,7 @@ export function createCamera(){
  return camera
 }
 import {readGeometry as unpack} from './compact.js'
-export const readGeometry=buffer=>unpack(buffer,{BufferGeometry,BufferAttribute})
+export const readGeometry=(buffer,beforeDecode)=>unpack(buffer,{BufferGeometry,BufferAttribute},beforeDecode)
 
 // Reuse the GPU's attributes. Compact triangle lists remove work outside
 // the current shot, in particular from reflections and the settled view.

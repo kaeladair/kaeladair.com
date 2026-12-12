@@ -10,13 +10,14 @@ export function monitorSignature(positions,indices,kind){
  for(let i=0;i<kind.length;i+=31)sign=Math.imul(sign^kind[i],16777619)
  return sign>>>0
 }
-export async function monitorMesh(positions,indices,kind,normals,phone,data){
+export async function monitorMesh(positions,indices,kind,normals,phone,data,checkpoint){
  if(!data?.byteLength)invalid()
  let mask=data instanceof Uint8Array?data:new Uint8Array(data)
  if(mask[0]===31&&mask[1]===139){
   const stream=new Blob([mask]).stream().pipeThrough(new DecompressionStream('gzip'))
   mask=new Uint8Array(await new Response(stream).arrayBuffer())
  }
+ if(checkpoint)await checkpoint()
  if(mask.length<header)invalid()
  const meta=new DataView(mask.buffer,mask.byteOffset,header)
  const word=i=>meta.getUint32(i*4,true)

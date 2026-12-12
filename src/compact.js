@@ -164,8 +164,10 @@ export function decodeCompact(source) {
   return {positions, indices, normals, kind, surface, parts, scale}
 }
 
-export async function readCompact(source) {
-  return decodeCompact(await inflate(asBytes(source)))
+export async function readCompact(source, beforeDecode) {
+  const bytes = await inflate(asBytes(source))
+  if (beforeDecode) await beforeDecode()
+  return decodeCompact(bytes)
 }
 
 export function transferList(data) {
@@ -184,6 +186,6 @@ export function geometryFromCompact(data, {BufferGeometry, BufferAttribute}) {
   return geom
 }
 
-export async function readGeometry(bytes, three) {
-  return geometryFromCompact(await readCompact(bytes), three)
+export async function readGeometry(bytes, three, beforeDecode) {
+  return geometryFromCompact(await readCompact(bytes, beforeDecode), three)
 }

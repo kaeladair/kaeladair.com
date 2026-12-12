@@ -9,13 +9,14 @@ function fingerprint(positions,indices){
  for(let i=0;i<words.length;i+=61)signature=Math.imul(signature^words[i],16777619)
  return signature>>>0
 }
-export async function precisionMesh(positions,indices,phone,data){
+export async function precisionMesh(positions,indices,phone,data,checkpoint){
  if(!data?.byteLength)reject()
  let mask=data instanceof Uint8Array?data:new Uint8Array(data)
  if(mask[0]===31&&mask[1]===139){
   const stream=new Blob([mask]).stream().pipeThrough(new DecompressionStream('gzip'))
   mask=new Uint8Array(await new Response(stream).arrayBuffer())
  }
+ if(checkpoint)await checkpoint()
  if(mask.byteLength<header*4)reject()
  const meta=new DataView(mask.buffer,mask.byteOffset,header*4)
  const word=i=>meta.getUint32(i*4,true)

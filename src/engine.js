@@ -46,7 +46,16 @@ export async function engine({canvas,config,keys,city,geometry,peaks,beforeBuild
   for(const image of deck)image.close?.()
   deck=[]
  }
- const geometryRequest=model(geometry).then(readGeometry)
+ // On main-thread WebGL a network or decompression promise can resolve
+ // after the visitor has already hit Home. Yield to input, then check the
+ // camera again before unpacking geometry, building shaders or preparing
+ // the desk. Worker builds stay independent of page navigation.
+ const checkpoint=!onWorker&&beforeBuild?async()=>{
+  await new Promise(resolve=>setTimeout(resolve,0))
+  await beforeBuild()
+ }:null
+ if(checkpoint)await beforeBuild()
+ const geometryRequest=model(geometry).then(bytes=>readGeometry(bytes,checkpoint))
  const received=[]
  function coverage(phone){
   return received[+phone]??(received[+phone]=model(maskSources[+phone]))
@@ -55,7 +64,7 @@ export async function engine({canvas,config,keys,city,geometry,peaks,beforeBuild
  function detail(geo,settings){
   const phone=!!narrow(settings),id=lensVersion
   const active=()=>id===lensVersion
-  coverage(phone).then(bytes=>active()&&precisionMesh(geo.attributes.position.array,geo.index.array,phone,bytes))
+  coverage(phone).then(bytes=>active()&&precisionMesh(geo.attributes.position.array,geo.index.array,phone,bytes,checkpoint))
     .then(data=>{if(data&&active())onDetail?.({...data,phone})}).catch(()=>{})
  }
  if(onDetail)geometryRequest.then(geo=>detail(geo,config)).catch(()=>{})
@@ -65,8 +74,9 @@ export async function engine({canvas,config,keys,city,geometry,peaks,beforeBuild
   const [model,source,base,pane]=await Promise.all([geometryRequest,config.restOnly?null:photo(city),photographs(first),photographs(2)])
   geo=model
   pictures[first]=base;pictures[2]=pane
-  if(beforeBuild)await beforeBuild()
-  view=await createCourtyard(canvas,geo,pictures,source,config,peaks)
+  if(checkpoint)await checkpoint()
+  else if(beforeBuild)await beforeBuild()
+  view=await createCourtyard(canvas,geo,pictures,source,config,peaks,checkpoint)
  }finally{
   // initTexture and the first water reflection have submitted their pixels.
   // A truthy empty array marks the resident lens, whose GPU textures are
@@ -91,9 +101,10 @@ export async function engine({canvas,config,keys,city,geometry,peaks,beforeBuild
   try{
    // Download concurrently, but never retain multiple decoded desk images.
    const [data,files]=await Promise.all([
-    model(parts[8]).then(bytes=>monitorMesh(positions,indices,kind,attributes.normal.array,!!lens,bytes)),
+    model(parts[8]).then(bytes=>monitorMesh(positions,indices,kind,attributes.normal.array,!!lens,bytes,checkpoint)),
     Promise.all(parts.slice(0,8).map(compressed))
    ])
+   if(checkpoint)await beforeBuild()
    if(!active())return
    batch=view.beginMonitor(data,!!lens)
    for(let i=0;i<files.length;i++){
@@ -103,7 +114,10 @@ export async function engine({canvas,config,keys,city,geometry,peaks,beforeBuild
      batch.add(i,bitmap)
     }finally{bitmap.close?.()}
     // Leave room for interactive frames on browsers without worker WebGL.
-    if(!onWorker)await new Promise(requestAnimationFrame)
+    if(!onWorker){
+     await new Promise(requestAnimationFrame)
+     if(checkpoint)await beforeBuild()
+    }
    }
    if(!active()||!batch.finish())return
    await presented()

@@ -48,6 +48,32 @@ const original=await file('court.mesh.gz')
 const compressed=await file('court.fixed.gz')
 const geo=await readGeometry(original),trimmed=await readGeometry(compressed)
 
+test('the fallback renderer defers unpacking the room and masks when the user leaves',async()=>{
+ const g=trimmed.attributes
+ const p=g.position.array,i=trimmed.index.array
+ const near=await file('n.near.gz'),desk=await file('n.screen.gz')
+ const checks=[
+  pause=>readGeometry(compressed,pause),
+  pause=>precisionMesh(p,i,true,near,pause),
+  pause=>monitorMesh(p,i,g.kind.array,g.normal.array,true,desk,pause)
+ ]
+ for(const run of checks){
+  const waiting=Promise.withResolvers(),resume=Promise.withResolvers()
+  let calls=0,finished=false
+  const result=run(()=>{calls++;waiting.resolve();return resume.promise})
+    .then(value=>{finished=true;return value})
+  await Promise.race([waiting.promise,result])
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(calls,1)
+  assert.equal(finished,false)
+  resume.resolve()
+  const decoded=await result
+  assert.equal(finished,true)
+  assert.ok((decoded.index?.array??decoded.indices).length>0)
+  assert.equal(calls,1)
+ }
+})
+
 test('fixed cameras have one compact mesh for both orientations and a separate complete fallback',async()=>{
  const list=JSON.parse(page.match(/data-fixed='([^']+)'/)[1])
  assert.deepEqual(list.map(x=>x.split('?')[0]),['court.fixed','w.near','n.near','w.screen','n.screen'].map(k=>'./assets/'+k+'.gz'))

@@ -134,7 +134,7 @@ void main(){
 }
 `
 
-export async function createCourtyard(canvas,geo,shots,source,initial,peaks){
+export async function createCourtyard(canvas,geo,shots,source,initial,peaks,checkpoint){
  const lite=initial.lite
  const renderer=new WebGLRenderer({canvas,powerPreference:'high-performance',antialias:!lite,alpha:false,stencil:false})
  renderer.debug.onShaderError=(gl,program,v,f)=>{throw new Error([gl.getProgramInfoLog(program),gl.getShaderInfoLog(v),gl.getShaderInfoLog(f)].join('\n'))}
@@ -151,6 +151,7 @@ export async function createCourtyard(canvas,geo,shots,source,initial,peaks){
   geo.boundingSphere=new Sphere(new Vector3(x,y,z),r)
  }else geo.computeBoundingSphere()
  if(initial.restOnly)geo.attributes.surface.onUpload(function(){this.array=null})
+ if(checkpoint)await checkpoint()
  const rail=await railVisibility(geo,initial.restOnly)
  const mirror=reflection(renderer,geo,textureFor(shots[2][0]),lite,rail.mirror())
  const uniforms={...projectedUniforms,mirrorTex:{value:mirror.texture},crtMap:{value:crtMap},time,reflectionMatrix:{value:mirror.matrix},glassLight:{value:pane},bakeSize:{value:new Vector2()},screenHeight:{value:720},
@@ -274,7 +275,14 @@ export async function createCourtyard(canvas,geo,shots,source,initial,peaks){
   if(blur&&travel&&d>.205)blur.render(scene,camera,d,travel.motion,travel.zoom,travel.mark,travel.rect)
   else renderer.render(scene,camera)
  }
+ // Keep shader compilation, projector uploads and the first full draw in
+ // separate tasks on phones that lack offscreen WebGL.
+ if(checkpoint){
+  if(renderer.extensions.has('KHR_parallel_shader_compile'))await renderer.compileAsync(scene,camera)
+  await checkpoint()
+ }
  size(initial)
+ if(checkpoint)await checkpoint()
  if(initial.restOnly&&fit)draw(0)
  if(!fit||initial.restOnly)return {draw,size,renderer,scene,camera,structure,beginMonitor,prepareMonitor}
  draw(0)
