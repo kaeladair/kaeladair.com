@@ -1,0 +1,56 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {readFile} from 'node:fs/promises'
+import {createHash} from 'node:crypto'
+import {PerspectiveCamera,Vector3} from 'three'
+import {readGeometry} from '../src/geometry.js'
+import {distances,frameFit,frameCamera} from '../src/flight.js'
+
+const page=await readFile('public/index.html','utf8')
+test('single screen and keyboard-accessible navigation',async()=>{
+ assert.equal((page.match(/<h1>Kael Adair<\/h1>/g)||[]).length,1)
+ assert.match(page,/aria-label="About" aria-controls="room" aria-expanded="false"/)
+ assert.match(page,/aria-label="Return to the overlook"/)
+ assert.match(page,/html,body\{height:100%;overflow:hidden/)
+ assert.doesNotMatch(page,/mailto:|localhost|127\.0\.0\.1|\/Users\/|file:\/\/|>LIGHTS<|base64,/)
+ assert.equal((await readFile('public/CNAME','utf8')).trim(),'kaeladair.com')
+})
+test('all site assets are local and cache keys match the bytes',async()=>{
+ const urls=new Set(Array.from(page.matchAll(/\.\/assets\/[\w.-]+\?v=[0-9a-f]{12}/g),m=>m[0]))
+ assert.ok(urls.size>=41)
+ for(const url of urls){
+  const [path,key]=url.split('?v=')
+  const data=await readFile('public/'+path)
+  assert.equal(createHash('sha256').update(data).digest('hex').slice(0,12),key,path)
+ }
+})
+test('landscape and portrait have a light map for every stop',()=>{
+ const lights=JSON.parse(page.match(/id="lights" type="application\/json">([^<]+)</)[1])
+ assert.deepEqual(lights.map(list=>list.length),[distances.length,distances.length,2])
+ for(const i of [0,1])for(const [n,d] of distances.entries()){
+  assert.ok(lights[i][n].startsWith('./assets/'+'wn'[i]+String(d).replace('.','_')+'.webp?'))
+ }
+})
+test('renderable camera poses on phone, tablet, desktop and wide monitors',()=>{
+ const camera=new PerspectiveCamera()
+ for(const [w,h] of [[375,812],[430,932],[768,1024],[1440,900],[3440,1440]]){
+  const {phone,film,a}=frameFit(w,h)
+  for(const distance of [...distances,1200,2410]){
+   frameCamera(camera,distance,phone,a,film)
+   const target=new Vector3(1,1,1).project(camera)
+   assert.ok(Math.abs(target.x)<1&&Math.abs(target.y)<1&&target.z>-1&&target.z<1)
+  }
+ }
+})
+test('geometry works with both gzip and pre-expanded server responses',async()=>{
+ const mesh=await readFile('public/assets/court.mesh.gz')
+ const original=await readGeometry(mesh)
+ assert.ok(original.userData.parts>1000)
+ const count=original.attributes.position.count
+ assert.ok(count>100000)
+ assert.equal(original.attributes.normal.count,count)
+ for(const index of original.index.array)if(index>=count)assert.fail('Invalid triangle')
+ const {gunzipSync}=await import('node:zlib')
+ const preExpanded=await readGeometry(gunzipSync(mesh))
+ assert.equal(preExpanded.index.count,original.index.count)
+})

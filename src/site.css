@@ -1,0 +1,23 @@
+#mark{cursor:pointer;pointer-events:auto;transition:opacity .32s}
+#mark[aria-busy=true]{cursor:progress}
+#mark[aria-busy=true] span{animation:waitForRoom 1s ease-in-out infinite alternate}
+@keyframes waitForRoom{from{opacity:.95}to{opacity:.16}}
+@media(prefers-reduced-motion:reduce){#mark[aria-busy=true] span{animation:none;opacity:.45}}
+#mark[hidden],#room[hidden],#exitRoom[hidden]{display:none}
+#room{position:fixed;z-index:8;inset:0;overflow:hidden;isolation:isolate;background:#05070b;touch-action:none;overscroll-behavior:none;pointer-events:none}
+#room img,#room canvas{position:absolute;display:block;inset:0;width:100%;height:100%;object-fit:cover;object-position:50% 50%}
+#room canvas{opacity:0}
+#room[data-renderer=webgl] canvas{opacity:1}
+#room[data-renderer=webgl] img{visibility:hidden}
+#room[aria-hidden=false]{pointer-events:auto}
+#room:focus{outline:none}
+#exitRoom{left:max(3.75vw,20px,env(safe-area-inset-left));bottom:max(3.9vh,18px,env(safe-area-inset-bottom));padding:0 8px;z-index:8;font-size:clamp(15px,1.05vw,21px);font-weight:500}
+#exitRoom:before{content:'['}#exitRoom:after{content:']'}
+#exitRoom:hover:before{transform:translateX(-2px)}
+#exitRoom:hover:after{transform:translateX(2px)}
+body.entered #mark,body.entered main h1{opacity:0;pointer-events:none}
+main h1{transition:opacity .36s}
+@media(prefers-reduced-motion:reduce){#room,#mark,main h1{transition:none}}
+body.riding #room{pointer-events:none}
+@media(max-aspect-ratio:5/4){#exitRoom{left:max(5vw,14px);bottom:max(2.6vh,14px,env(safe-area-inset-bottom))}}
+@media(max-aspect-ratio:3/4){#exitRoom{top:max(3.3dvh,env(safe-area-inset-top),18px);bottom:auto}}
