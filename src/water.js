@@ -4,9 +4,9 @@ import {region} from './geometry.js'
 // The incident radiance comes from a Cycles capture just above the pool.
 // Draw the architecture again from the reflected camera. This keeps occlusion
 // and parallax at the coping, palms, handrail and steps as the camera drops.
-export function reflection(renderer,geo,light){
+export function reflection(renderer,geo,light,lite=false){
  const fp=renderer.extensions.has('EXT_color_buffer_float')||renderer.extensions.has('EXT_color_buffer_half_float')
- const target=new WebGLRenderTarget(1536,1024,{type:fp?HalfFloatType:UnsignedByteType,generateMipmaps:true,minFilter:LinearMipmapLinearFilter})
+ const target=new WebGLRenderTarget(lite?896:1536,lite?688:1024,{type:fp?HalfFloatType:UnsignedByteType,generateMipmaps:true,minFilter:LinearMipmapLinearFilter})
  const camera=new PerspectiveCamera(),forward=new Vector3(),matrix=new Matrix4()
  const scene=new Scene()
  const mat=new ShaderMaterial({
@@ -22,7 +22,7 @@ export function reflection(renderer,geo,light){
    if(p.z<-.174)discard;
    vec3 r=normalize(p-vec3(-4.151,-1.062,-.133));
    vec2 uv=vec2(.5+atan(r.x,r.y)*.15915494,.5+asin(r.z)*.31830989);
-   vec3 light=texture2D(incident,uv,-.62).rgb;
+   vec3 light=texture2D(incident,vec2(uv.x,1.-uv.y),-.62).rgb;
    // Values above display white keep the tiny area sources luminous after
    // a narrow reflection has passed through several levels of filtering.
    vec3 c=light*(1.+smoothstep(.46,.96,light.r)*1.73);
@@ -36,7 +36,7 @@ export function reflection(renderer,geo,light){
  scene.add(model)
  let previous
  function update(main,d){
-  if(d>42 || (d===0&&previous===0&&main.aspect===camera.aspect))return
+  if(d>24.2 || (d===0&&previous===0&&main.aspect===camera.aspect))return
   previous=d
   camera.position.copy(main.position);camera.position.z=-.356-main.position.z
   camera.aspect=main.aspect

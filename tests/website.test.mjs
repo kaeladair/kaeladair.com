@@ -10,7 +10,7 @@ const page=await readFile('public/index.html','utf8')
 test('single screen and keyboard-accessible navigation',async()=>{
  assert.equal((page.match(/<h1>Kael Adair<\/h1>/g)||[]).length,1)
  assert.match(page,/aria-label="About" aria-controls="room" aria-expanded="false"/)
- assert.match(page,/aria-label="Return to the overlook"/)
+ assert.match(page,/aria-label="Home"/)
  assert.match(page,/html,body\{height:100%;overflow:hidden/)
  assert.doesNotMatch(page,/mailto:|localhost|127\.0\.0\.1|\/Users\/|file:\/\/|>LIGHTS<|base64,/)
  assert.equal((await readFile('public/CNAME','utf8')).trim(),'kaeladair.com')

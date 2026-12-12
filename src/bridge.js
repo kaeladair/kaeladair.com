@@ -1,0 +1,65 @@
+// A worker owns the 3D context. The DOM only sends camera positions, with
+// one pending frame at most so a slower GPU never builds up a playback queue.
+export function settings(){
+ return {width:innerWidth,height:innerHeight,dpr:window.devicePixelRatio||1,
+   lite:matchMedia('(pointer:coarse)').matches||innerWidth<700||(__TEST__&&new URLSearchParams(location.search).has('lite'))}
+}
+const get=id=>document.getElementById(id)
+const resource=document.getElementById('engine')
+let link=resource.dataset.src
+if(!link)link=URL.createObjectURL(new Blob([resource.textContent],{type:'text/javascript'}))
+else link=new URL(link,document.baseURI).href
+
+export async function connect({keys,onResize,onLost}){
+ const mesh=get('geometry')
+ const image=get('city')
+ const absolute=data=>data.startsWith('./')?new URL(data,document.baseURI).href:'data:image/webp;base64,'+data
+ const geometry=mesh.dataset.src?new URL(mesh.dataset.src,document.baseURI).href:Uint8Array.from(atob(mesh.textContent),v=>v.charCodeAt(0))
+ const params={geometry,keys:keys.map(list=>list.map(absolute)),city:image.src,peaks:get('lamps').textContent,config:settings()}
+ let canvas=get('court')
+ const canOffload=typeof Worker==='function'&&typeof canvas.transferControlToOffscreen==='function'&&typeof OffscreenCanvas==='function'
+ if(canOffload&& !(__TEST__&&new URLSearchParams(location.search).has('mainthread'))){
+  let worker
+  try{
+   worker=new Worker(link,{name:'Courtyard'})
+   const offscreen=canvas.transferControlToOffscreen()
+   const client=await new Promise((resolve,reject)=>{
+    let queued=null,busy=false,started=false
+    function draw(...args){
+     if(busy){queued=args;return}
+     busy=true
+     worker.postMessage({action:'frame',args})
+    }
+    const size=()=>worker.postMessage({action:'size',config:settings()})
+    const fail=reason=>{worker.terminate();if(started)onLost(reason);else reject(reason)}
+    worker.onerror=e=>fail(new Error(e.message||'Offscreen rendering unavailable'))
+    worker.onmessage=({data})=>{
+     if(data.type==='ready'){started=true;resolve({draw,size,thread:'worker',config:params.config})}
+     else if(data.type==='drew'){
+      busy=false
+      if(queued){let args=queued;queued=null;draw(...args)}
+     }else if(data.type==='sized')onResize()
+     else fail(new Error(data.error||'Rendering interrupted'))
+    }
+    worker.postMessage({...params,canvas:offscreen,action:'start'},[offscreen])
+   })
+   return client
+  }catch(e){
+   worker?.terminate()
+   if(__TEST__)console.warn('Offscreen fallback',e.message)
+   const replacement=canvas.cloneNode(false)
+   canvas.replaceWith(replacement)
+   canvas=replacement
+  }
+ }
+ // Via the same engine, support browsers without offscreen WebGL.
+ if(!window.CourtyardEngine)await new Promise((resolve,reject)=>{
+  const tag=document.createElement('script')
+  tag.onload=resolve;tag.onerror=reject;tag.src=link
+  document.head.append(tag)
+ })
+ params.config=settings()
+ const view=await window.CourtyardEngine.engine({...params,canvas})
+ canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();onLost(e)})
+ return {draw:view.draw,size:()=>view.resize(settings()).then(onResize),thread:'main',config:params.config}
+}

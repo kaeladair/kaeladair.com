@@ -8,44 +8,26 @@ export function createCamera(){
  camera.updateMatrixWorld()
  return camera
 }
-export async function readGeometry(buffer){
- // Some static hosts serve a gz file with Content-Encoding, so fetch has
- // already expanded the body before handing it to the application.
- const raw=buffer[0]===31&&buffer[1]===139
-  ?await new Response(new Blob([buffer]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
-  :buffer.buffer.slice(buffer.byteOffset,buffer.byteOffset+buffer.byteLength)
- const [n,l,num,scale]=new Uint32Array(raw,0,4)
- if(!n||!l||!scale||l%3||16+n*19+4*l!==raw.byteLength)throw new Error('Unexpected courtyard geometry')
- let offset=16
- const deltas=new Int32Array(raw,offset,3*n)
- const positions=new Float32Array(3*n)
- for(let k=0;k<3;k++){
-  let t=0
-  for(let i=0;i<n;i++){t+=deltas[k*n+i];positions[i*3+k]=t/scale}
- }
- offset+=12*n
- const indices=new Uint32Array(raw,offset,l)
- for(let i=1;i<l;i++) indices[i]+=indices[i-1]
- offset+=4*l
- const geom=new BufferGeometry()
- geom.setIndex(new BufferAttribute(indices,1))
- geom.setAttribute('position',new BufferAttribute(positions,3))
- geom.setAttribute('normal',new BufferAttribute(new Int8Array(raw,offset,n*3),3,true))
- geom.setAttribute('kind',new BufferAttribute(new Uint8Array(raw,offset+n*3,n),1))
- geom.setAttribute('surface',new BufferAttribute(new Uint8Array(raw,offset+n*4,n*3),3,true))
- geom.userData.parts=num
- return geom
-}
+import {readGeometry as unpack} from './compact.js'
+export const readGeometry=buffer=>unpack(buffer,{BufferGeometry,BufferAttribute})
 
 // Reuse the GPU's attributes. Compact triangle lists remove work outside
 // the current shot, in particular from reflections and the settled view.
-export function region(geometry,low,high,omitHidden=false){
+export function region(geometry,low,high,omitHidden=false,clip=null){
  const mask=new Uint8Array(geometry.attributes.position.count)
  const v=geometry.attributes.position.array
  const kind=geometry.attributes.kind.array
  for(let i=0;i<mask.length;i++){
   const x=v[3*i],y=v[3*i+1],z=v[3*i+2]
   mask[i]=(x<low[0]?1:x>high[0]?2:0)|(y<low[1]?4:y>high[1]?8:0)|(z<low[2]?16:z>high[2]?32:0)
+  // Conservative six-plane rejection for the two locked views. Retain a
+  // world-space margin for fronds, and keep a whole triangle at a crop edge.
+  if(clip){
+   const m=clip.elements
+   const u=m[0]*x+m[4]*y+m[8]*z+m[12],v=m[1]*x+m[5]*y+m[9]*z+m[13]
+   const w=m[3]*x+m[7]*y+m[11]*z+m[15]+.38
+   mask[i]=(u<-w?1:u>w?2:0)|(v<-w?4:v>w?8:0)|(w<.36?16:0)
+  }
   if(kind[i]===17 || (omitHidden&&(kind[i]===1||z<-.182 || (x>.06&&x<3.47&&y>.1&&y<5.4&&z<2.41))))mask[i]|=64
  }
  const indices=geometry.index.array

@@ -123,15 +123,16 @@ void main(){
 }
 `
 
-export async function createCourtyard(canvas,bytes,shots){
+export async function createCourtyard(canvas,bytes,shots,source,initial){
  const geo=await readGeometry(bytes)
- const renderer=new WebGLRenderer({canvas,powerPreference:'high-performance',antialias:true,alpha:false,stencil:false})
+ const lite=initial.lite
+ const renderer=new WebGLRenderer({canvas,powerPreference:'high-performance',antialias:!lite,alpha:false,stencil:false})
  renderer.debug.onShaderError=(gl,program,v,f)=>{throw new Error([gl.getProgramInfoLog(program),gl.getShaderInfoLog(v),gl.getShaderInfoLog(f)].join('\n'))}
  renderer.setPixelRatio(1)
  const scene=new Scene(),camera=createCamera()
  const time={value:0}
  const crtMap=new CanvasTexture(terminalCanvas());crtMap.minFilter=LinearMipmapLinearFilter
- const mirror=reflection(renderer,geo,textureFor(shots[2][0]))
+ const mirror=reflection(renderer,geo,textureFor(shots[2][0]),lite)
  const pane=textureFor(shots[2][1])
  renderer.initTexture(pane)
  const closeGeo=region(geo,[-42,-11,-1.64],[8,28,33])
@@ -144,8 +145,8 @@ export async function createCourtyard(canvas,bytes,shots){
  const city=basin(uniforms)
  const vehicles=lateTraffic(uniforms)
  scene.add(vehicles.fleet)
- const projected=projectors(renderer,geo,shots)
- const blur=shutter(renderer)
+ const projected=projectors(renderer,geo,shots,lite)
+ const blur=shutter(renderer,source,lite)
  scene.add(structure,vapour,city)
  const sky=new Mesh(new SphereGeometry(1150,24,16),new ShaderMaterial({side:BackSide,depthWrite:false,uniforms,
   vertexShader:`varying vec3 direction;void main(){direction=position;gl_Position=projectionMatrix*viewMatrix*vec4(position+cameraPosition,1.);}`,
@@ -182,17 +183,29 @@ export async function createCourtyard(canvas,bytes,shots){
  }))
  sky.renderOrder=-10;sky.frustumCulled=false
  scene.add(sky)
- let fit,screenHeight=720
- function size(){
-  const width=innerWidth,height=innerHeight
-  const dpr=Math.min(Math.max(1,devicePixelRatio),Math.sqrt(8310000/(width*height)))
+ let fit,screenHeight=720,rest
+ function size(options){
+  const {width,height,dpr:devicePixelRatio}=options
+  const dpr=Math.min(Math.max(1,devicePixelRatio),Math.sqrt((lite?3030000:8310000)/(width*height)))
   const w=Math.round(width*dpr),h=Math.round(height*dpr)
   screenHeight=h
   renderer.setSize(w,h,false)
-  blur.size(w,h)
+  blur.size(w,h,width,height)
   uniforms.bakeSize.value.set(w,h)
   const next=frameFit(width,height)
   if(!shots[+next.phone])return
+  if(!rest||fit.phone!==next.phone){
+   // Use the complete overscan frame for this lens, so this index buffer
+   // remains valid when browser toolbars or a resize change the crop.
+   const cam=frameCamera(createCamera(),0,next.phone,next.phone?1360/2946:4/3)
+   const visible=region(geo,[-42,-11,-1.64],[8,28,33],false,viewMatrix(cam))
+   if(rest){
+    // Static attributes are shared with the moving camera.
+    for(const key of Object.keys(rest.attributes))rest.deleteAttribute(key)
+    rest.dispose()
+   }
+   rest=visible
+  }
   fit=next
   projected.prepare(fit.phone)
  }
@@ -200,7 +213,7 @@ export async function createCourtyard(canvas,bytes,shots){
   time.value=seconds
   const {a,phone,film}=fit
   frameCamera(camera,d,phone,a,film)
-  structure.geometry=d<4.2?closeGeo:d<12?midGeo:geo
+  structure.geometry=d===0?rest:d<4.2?closeGeo:d<12?midGeo:geo
   mirror.update(camera,d)
   projected.update(d,phone,uniforms)
   uniforms.screenHeight.value=Math.min(screenHeight,1160)
@@ -208,14 +221,14 @@ export async function createCourtyard(canvas,bytes,shots){
   vehicles.update(seconds,d)
   structure.visible=d<2950
   vapour.visible=d<8.
-  if(travel)blur.render(scene,camera,d,travel.motion,travel.zoom,travel.mark,travel.rect)
+  if(travel&&d>.205)blur.render(scene,camera,d,travel.motion,travel.zoom,travel.mark,travel.rect)
   else renderer.render(scene,camera)
  }
- size()
+ size(initial)
  if(!fit)return {draw,size,renderer,scene,camera,structure}
  draw(0)
- const middle={x:innerWidth/2,y:innerHeight/2}
- draw(0,60,{motion:.04,zoom:13,mark:middle,rect:{left:0,top:0,width:innerWidth,height:innerHeight}})
+ const middle={x:initial.width/2,y:initial.height/2}
+ draw(0,60,{motion:.04,zoom:13,mark:middle,rect:{left:0,top:0,width:initial.width,height:initial.height}})
  draw(0)
  return {draw,size,renderer,scene,camera,structure}
 }

@@ -1,18 +1,16 @@
-import {PerspectiveCamera,Vector3,Matrix4,WebGLRenderTarget,DepthTexture,UnsignedIntType,
-  Texture,LinearFilter,LinearMipmapLinearFilter,NearestFilter,NoColorSpace,ShaderMaterial,DoubleSide,Mesh,PlaneGeometry,Scene,Camera,Color,CanvasTexture} from 'three'
+import {PerspectiveCamera,Vector3,Matrix4,WebGLRenderTarget,DepthTexture,UnsignedShortType,RedFormat,
+  Texture,LinearFilter,LinearMipmapLinearFilter,NearestFilter,NoColorSpace,ShaderMaterial,DoubleSide,Mesh,Scene} from 'three'
 import {eye} from './geometry.js'
 const R=Math.PI/180
 const temp=new Vector3()
 export const distances=[0,.22,.62,1,1.45,2.9,5,8,12,17,23,32,45,65,97,146,224,340]
-export const clamp=t=>Math.min(1,Math.max(0,t))
-export const smooth=t=>clamp(t)**2*(3-2*clamp(t))
+import {optics,clamp} from './rail.js'
+export {clamp,smooth,frameFit} from './rail.js'
 export function frameCamera(cam,d,phone,ratio,film=1){
  const start=phone?[2.02,-3.57,1.59]:eye
  const angle=phone?15.4*R:Math.asin(.38)
  const x=Math.sin(angle),y=Math.cos(angle)
- const h=d*(.164+.488/(1+(d/126)**1.29))*(1-Math.exp(-d/4.6))
- const s=phone?d*1.12:d
- const lens=(phone?21.62:36*920/1672)*Math.pow(1+d/(44+.032*d),.48)*(phone?1+.55*d/(24+d):1)
+ const {h,s,lens}=optics(d,phone)
  const rise=phone?.155/(1+d/4.7):0
  cam.up.set(0,0,1)
  cam.position.set(start[0]+x*s,start[1]-y*s,start[2]+h)
@@ -28,19 +26,22 @@ export function frameCamera(cam,d,phone,ratio,film=1){
  cam.updateMatrixWorld(true)
  return cam
 }
-export function frameFit(width,height){
- const a=width/height
- const phone=a<1.24
- const film=phone?Math.min(1,a*2946/1360):Math.min(1,a*.75)
- return {a,phone,film}
-}
 export function viewMatrix(cam){
  return new Matrix4().multiplyMatrices(cam.projectionMatrix,cam.matrixWorldInverse)
 }
-export function textureFor(source){
+export function textureFor(source,mip=true){
  const tex=new Texture(source)
- tex.colorSpace=NoColorSpace;tex.magFilter=LinearFilter;tex.minFilter=LinearMipmapLinearFilter;tex.needsUpdate=true
+ tex.flipY=false
+ tex.colorSpace=NoColorSpace;tex.magFilter=LinearFilter;tex.minFilter=mip?LinearMipmapLinearFilter:LinearFilter
+ tex.generateMipmaps=mip;tex.needsUpdate=true
  return tex
+}
+// A depth-only shader needs no full colour attachment. R8 is a complete
+// WebGL 2 framebuffer and costs one byte per pixel. A tighter near plane
+// keeps 16-bit depth accurate at the working distance of each projector.
+export function projectorSize(phone,index,ratio){
+ const w=phone?(index<3?752:454):(index<3?1408:768)
+ return [w,Math.round(w/ratio)]
 }
 const maskVertex=`
 attribute float kind;
@@ -52,7 +53,7 @@ void main(){ gl_FragColor=vec4(0.); }
 `
 // A sampled light field. A depth test in each projector keeps a surface
 // from picking up the light assigned to a nearer wall, leaf or baluster.
-export function projectors(renderer,geometry,photographs){
+export function projectors(renderer,geometry,photographs,lite=false){
  const material=new ShaderMaterial({side:DoubleSide,vertexShader:maskVertex,fragmentShader:maskFragment,colorWrite:false})
  const caster=new Mesh(geometry,material)
  const refs=[null,null]
@@ -60,17 +61,30 @@ export function projectors(renderer,geometry,photographs){
  dummies.add(caster)
  function prepare(phone){
   if(refs[+phone])return refs[+phone]
+  const inactive=1-Number(phone)
+  if(refs[inactive]){
+   for(const shot of refs[inactive]){
+    shot.target.dispose()
+    shot.tex.dispose()
+   }
+   refs[inactive]=null
+  }
   const shots=photographs[+phone]
   const set=shots.map((img,i)=>{
    const d=distances[i]
    const r=img.width/img.height
    const cam=frameCamera(new PerspectiveCamera(),d,phone,r,d===0?1:(phone?1.25:1.22))
-   const w=phone?(i<3?752:454):(i<3?1408:768),h=Math.round(w/r)
-   const depth=new DepthTexture(w,h,UnsignedIntType)
-   const target=new WebGLRenderTarget(w,h,{minFilter:NearestFilter,magFilter:NearestFilter,depthTexture:depth})
+   const shift=cam.projectionMatrix.elements[9]
+   cam.near=Math.max(.16,d*.023)
+   cam.updateProjectionMatrix()
+   cam.projectionMatrix.elements[9]=shift
+   const [wt,ht]=projectorSize(phone,i,r)
+   const w=lite?Math.round(wt*.81):wt,h=lite?Math.round(ht*.81):ht
+   const depth=new DepthTexture(w,h,UnsignedShortType)
+   const target=new WebGLRenderTarget(w,h,{format:RedFormat,minFilter:NearestFilter,magFilter:NearestFilter,depthTexture:depth})
    renderer.setRenderTarget(target)
    renderer.render(dummies,cam)
-   const light=textureFor(img)
+   const light=textureFor(img,i===0)
    renderer.initTexture(light)
    return {matrix:viewMatrix(cam),tex:light,occlusion:depth,target,nf:[cam.near,cam.far]}
   })
@@ -118,7 +132,7 @@ vec4 shine(vec3 q,mat4 projector,sampler2D radiant,sampler2D shadow,vec2 limits)
  float err=abs(a.w-z);
  float allowance=.005+.00395*max(0.,a.w);
  float quality=1.-smoothstep(.63,2.23,err/allowance);
- return vec4(texture2D(radiant,uv,-.15).rgb,ok*quality);
+ return vec4(texture2D(radiant,vec2(uv.x,1.-uv.y),-.15).rgb,ok*quality);
 }
 vec3 exposure(vec3 pos,vec3 n,vec3 albedo){
  vec4 a=shine(pos,key0,light0,depth0,range0);

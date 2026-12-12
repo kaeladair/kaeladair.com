@@ -21,3 +21,12 @@ main h1{transition:opacity .36s}
 body.riding #room{pointer-events:none}
 @media(max-aspect-ratio:5/4){#exitRoom{left:max(5vw,14px);bottom:max(2.6vh,14px,env(safe-area-inset-bottom))}}
 @media(max-aspect-ratio:3/4){#exitRoom{top:max(3.3dvh,env(safe-area-inset-top),18px);bottom:auto}}
+/* The hit area covers both the illuminated address and its label. */
+#mark{width:126px;height:78px;padding:0;transform:translate(-28px,-50px);display:block;touch-action:manipulation;color:#fffdf4;text-shadow:0 1px 4px #000,0 0 10px #050906}
+#mark svg{width:24px;height:24px;position:absolute;left:16px;top:38px;stroke:currentColor;stroke-width:1.2;stroke-linecap:square;filter:drop-shadow(0 1px 2px #000) drop-shadow(0 0 3px #080a09);transition:transform .36s cubic-bezier(.17,.72,.2,1)}
+#mark svg path+path{stroke-width:1}
+#mark span,#mark:hover span:last-child{position:absolute;left:57px;top:21px;line-height:1;letter-spacing:-.018em;opacity:1;transform:translateY(-50%);transition:none}
+#mark span:before{content:'';width:17px;height:1px;position:absolute;top:calc(50% + 3px);right:calc(100% + 5px);transform:rotate(-45deg);transform-origin:right center;background:currentColor;opacity:.73;box-shadow:0 1px 3px #080b0c}
+@media(hover:hover) and (prefers-reduced-motion:no-preference){#mark:hover svg{transform:scale(.9)}}
+#mark[aria-busy=true] span{animation:none;opacity:1}
+body.riding #mark{opacity:0}

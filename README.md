@@ -2,7 +2,7 @@
 
 [kaeladair.com](https://kaeladair.com)
 
-A single-screen night view of Los Angeles. Select **About** to travel from the overlook to the courtyard. **Overlook**, Escape and browser history take you back. The courtyard has its own [direct link](https://kaeladair.com/#about).
+A single-screen night view of Los Angeles. Select **About** to travel from the overlook to the courtyard. **Home**, Escape and browser history take you back. The courtyard has its own [direct link](https://kaeladair.com/#about).
 
 ## Building locally
 

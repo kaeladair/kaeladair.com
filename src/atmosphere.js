@@ -41,8 +41,9 @@ vec3 slidingDoor(vec3 c,vec3 p,vec3 ray,float t){
  vec3 rr=normalize(glass+across*toHouse-vec3(.762,-.205,1.08));
  vec2 env=.5+vec2(atan(-rr.x,-rr.y)*.15915494,asin(rr.z)*.31830989);
  float imperfections=softnoise(glass.xz*vec2(110.,4.23))*.48+.52*softnoise(glass.xz*vec2(24.,1.91));
+ env.y=1.-env.y;
  vec3 image=texture2D(glassLight,env,1.13).rgb;
- vec3 twin=texture2D(glassLight,env+vec2(.0027,-.00031),1.35).rgb;
+ vec3 twin=texture2D(glassLight,env+vec2(.0027,.00031),1.35).rgb;
  float curtain=1.-smoothstep(.14,.39,glass.x);
  vec3 ghost=(image*.81+twin*.37)*(reflectivity+.052*curtain);
  vec3 absorption=c*vec3(.866,.912,.95);

@@ -1,7 +1,7 @@
 import {build} from 'esbuild'
 import {mkdir,readFile,writeFile} from 'node:fs/promises'
 import {createHash} from 'node:crypto'
-import {gunzipSync} from 'node:zlib'
+import {readCompact} from './src/compact.js'
 
 const project=new URL('./',import.meta.url)
 const read=(path,encoding)=>readFile(new URL(path,project),encoding)
@@ -11,6 +11,11 @@ await mkdir(new URL('public/assets/',project),{recursive:true})
 const assembly=await build({
  entryPoints:['src/app.js'],bundle:true,write:false,minify:true,
  define:{__TEST__:'false'},target:'es2020',legalComments:'inline',
+ banner:{js:'/*! Three.js. See three-LICENSE.txt for the MIT license. */'}
+})
+const worker=await build({
+ entryPoints:['src/engine.js'],bundle:true,write:false,minify:true,
+ target:'es2020',globalName:'CourtyardEngine',legalComments:'inline',
  banner:{js:'/*! Three.js. See three-LICENSE.txt for the MIT license. */'}
 })
 const urls=new Map()
@@ -27,15 +32,15 @@ async function asset(name,data){
 
 let page=await read('src/index.html','utf8')
 const mesh=await read('assets/court.mesh.gz')
-const raw=gunzipSync(mesh)
-const points=raw.readUInt32LE(0),indices=raw.readUInt32LE(4),parts=raw.readUInt32LE(8)
-if(raw.length!==16+points*19+indices*4||indices%3)throw new Error('Geometry failed validation')
+const data=await readCompact(mesh)
+const points=data.positions.length/3,indices=data.indices.length,parts=data.parts
+if(!points||!indices||!parts||indices%3)throw new Error('Geometry failed validation')
 const rail=['0','0_22','0_62','1','1_45','2_9','5','8','12','17','23','32','45','65','97','146','224','340']
 const pass=prefix=>Promise.all(rail.map(n=>asset(prefix+n+'.webp')))
 const maps=await Promise.all([pass('w'),pass('n'),Promise.all([asset('ripples.webp'),asset('pane.webp')])])
 await Promise.all([
  ...['sky.png','city.png','thatch.png','icon.svg','urbanist.woff2','three-LICENSE.txt'].map(name=>asset(name)),
- asset('court.mesh.gz',mesh),asset('courtyard.js',assembly.outputFiles[0].contents)
+ asset('engine.js',worker.outputFiles[0].contents),asset('court.mesh.gz',mesh),asset('courtyard.js',assembly.outputFiles[0].contents)
 ])
 page=page.replace('/* COURTYARD */',await read('src/site.css','utf8')).replace('>LIGHTS<','>'+JSON.stringify(maps)+'<')
 for(const [path,url] of urls)page=page.replaceAll(path,url)

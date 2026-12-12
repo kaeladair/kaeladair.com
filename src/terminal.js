@@ -1,7 +1,7 @@
 // One upload for four samples from the same bench log. The red channel holds
 // the raster and its soft halo. The green channel holds the blinking cursor.
 export function terminalCanvas() {
-  const canvas = document.createElement('canvas')
+  const canvas = typeof OffscreenCanvas==='function'?new OffscreenCanvas(1,1):document.createElement('canvas')
   const tile = 512
   canvas.width = canvas.height = 2 * tile
   const ctx = canvas.getContext('2d', { alpha: false })
