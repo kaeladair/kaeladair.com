@@ -39,7 +39,7 @@ const rail=['0','0_22','0_62','1','1_45','2_9','5','8','12','17','23','32','45',
 const pass=prefix=>Promise.all(rail.map(n=>asset(prefix+n+'.webp')))
 const maps=await Promise.all([pass('w'),pass('n'),Promise.all([asset('ripples.webp'),asset('pane.webp')])])
 await Promise.all([
- ...['sky.png','city.png','thatch.png','icon.svg','urbanist.woff2','three-LICENSE.txt'].map(name=>asset(name)),
+ ...['sky.webp','city.webp','thatch.webp','icon.svg','urbanist.woff2','three-LICENSE.txt'].map(name=>asset(name)),
  asset('engine.js',worker.outputFiles[0].contents),asset('court.mesh.gz',mesh),asset('courtyard.js',assembly.outputFiles[0].contents)
 ])
 page=page.replace('/* COURTYARD */',await read('src/site.css','utf8')).replace('>LIGHTS<','>'+JSON.stringify(maps)+'<')

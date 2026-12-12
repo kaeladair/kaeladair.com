@@ -1,3 +1,5 @@
+html.assembling main,html.assembling #mark{visibility:hidden}
+html.assembling,html.assembling body{background:#04080c}
 #mark{cursor:pointer;pointer-events:auto;transition:opacity .32s}
 #mark[aria-busy=true]{cursor:progress}
 #mark[aria-busy=true] span{animation:waitForRoom 1s ease-in-out infinite alternate}

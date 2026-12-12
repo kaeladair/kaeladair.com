@@ -61,5 +61,19 @@ export async function connect({keys,onResize,onLost}){
  params.config=settings()
  const view=await window.CourtyardEngine.engine({...params,canvas})
  canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();onLost(e)})
- return {draw:view.draw,size:()=>view.resize(settings()).then(onResize),thread:'main',config:params.config}
+ let pending=null,drawing=false
+ async function draw(...args){
+  if(drawing){pending=args;return}
+  drawing=true
+  try{
+   do{
+    pending=null
+    view.draw(...args)
+    await view.presented()
+    args=pending
+   }while(args)
+  }catch(error){onLost(error)}
+  finally{drawing=false}
+ }
+ return {draw,size:()=>view.resize(settings()).then(onResize),thread:'main',config:params.config}
 }

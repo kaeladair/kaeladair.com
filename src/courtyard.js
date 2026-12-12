@@ -1,3 +1,7 @@
+import {district} from './district'
+import {railVisibility} from './railVisibility'
+import {aim} from './path'
+import {aviation} from './aviation'
 import {
  WebGLRenderer,Scene,Mesh,ShaderMaterial,DoubleSide,Matrix4,Vector2,Texture,CanvasTexture,
  LinearFilter,LinearMipmapLinearFilter,SRGBColorSpace,NoColorSpace,SphereGeometry,BackSide,
@@ -82,6 +86,7 @@ vec3 grade(vec3 c,vec2 st){
 
 ${ambience}
 ${streetGLSL}
+${district}
 void main(){
  if(abs(typeId-17.)<.25)discard;
  vec3 p=wp;
@@ -119,11 +124,16 @@ void main(){
    c=mix(c,rooftops,smoothstep(275.,526.,travel));
  }
  if(travel>14.)c=streetExposure(c,p,n,time);
+ if(travel>45.){
+  float edge=smoothstep(218.,391.,max(abs(p.x),abs(p.y)));
+  vec3 floorLight=districtFloor(p.xy,min(55.,length(fwidth(p.xy))),length(p.xy));
+  c=mix(c,floorLight,edge);
+ }
  gl_FragColor=vec4(grade(c,gl_FragCoord.xy/bakeSize),1.);
 }
 `
 
-export async function createCourtyard(canvas,bytes,shots,source,initial){
+export async function createCourtyard(canvas,bytes,shots,source,initial,peaks){
  const geo=await readGeometry(bytes)
  const lite=initial.lite
  const renderer=new WebGLRenderer({canvas,powerPreference:'high-performance',antialias:!lite,alpha:false,stencil:false})
@@ -135,22 +145,23 @@ export async function createCourtyard(canvas,bytes,shots,source,initial){
  const mirror=reflection(renderer,geo,textureFor(shots[2][0]),lite)
  const pane=textureFor(shots[2][1])
  renderer.initTexture(pane)
- const closeGeo=region(geo,[-42,-11,-1.64],[8,28,33])
- const midGeo=region(geo,[-56,-24,-1.64],[41,58,36])
- for(const geometry of [geo,midGeo,closeGeo])geometry.computeBoundingSphere()
+ geo.computeBoundingSphere()
+ const rail=await railVisibility(geo)
  const uniforms={...projectedUniforms,mirrorTex:{value:mirror.texture},crtMap:{value:crtMap},time,reflectionMatrix:{value:mirror.matrix},glassLight:{value:pane},bakeSize:{value:new Vector2()},screenHeight:{value:720}}
  const mat=new ShaderMaterial({uniforms,side:DoubleSide,vertexShader:vert,fragmentShader:frag})
- const structure=new Mesh(geo,mat);structure.frustumCulled=false
+ const structure=new Mesh(geo,[mat]);structure.frustumCulled=false
  const vapour=steam(time)
  const city=basin(uniforms)
  const vehicles=lateTraffic(uniforms)
  scene.add(vehicles.fleet)
- const projected=projectors(renderer,geo,shots,lite)
- const blur=shutter(renderer,source,lite)
+ const projected=projectors(renderer,geo,shots,lite,rail)
+ const blur=shutter(renderer,source,lite,peaks,scene,uniforms.travel)
  scene.add(structure,vapour,city)
  const sky=new Mesh(new SphereGeometry(1150,24,16),new ShaderMaterial({side:BackSide,depthWrite:false,uniforms,
   vertexShader:`varying vec3 direction;void main(){direction=position;gl_Position=projectionMatrix*viewMatrix*vec4(position+cameraPosition,1.);}`,
   fragmentShader:`varying vec3 direction;uniform float travel,time;
+   ${aviation}
+   ${district}
    float n(vec2 p){vec3 v=fract(p.xyx*.1367);v+=dot(v,v.zxy+19.173);return fract((v.x+v.z)*v.y);}
    float band(vec2 p){
     vec2 a=floor(p),b=fract(p);b=b*b*(3.-2.*b);
@@ -167,16 +178,8 @@ export async function createCourtyard(canvas,bytes,shots,source,initial){
    color+=vec3(.076,.067,.042)*(clouds-.436)*exp(-2.3*abs(el-.221));
    color+=vec3(.027,.011,.006)*exp(-14.*abs(.04-el))*(.25+clouds);
    color=mix(color,vec3(.029,.041,.052)+(.003+clouds*.006)*smoothstep(-.16,.03,el),smoothstep(34.,283.,travel));
-   // A long, nearly level approach. Unresolved point with a faint optical
-   // halo, intermittent strobe and a warmer landing light.
-   float path=fract(time/203.+.258);
-   vec2 angle=vec2(mix(-1.34,.87,path),.341-.132*path);
-   vec2 offset=vec2(az,el)-angle;
-   float radius=max(.00108,fwidth(el)*.89);
-   vec2 uv=offset*vec2(.81,1.23)/radius;
-   float flash=pow(max(0.,cos(time*5.37+.84)),56.);
-   float detail=exp(-dot(uv,uv)*1.74)+.049*exp(-.134*dot(uv,uv));
-   color+=detail*(vec3(.54,.418,.293)+flash*vec3(.299,.374,.53))*(1.-smoothstep(11.,112.,travel));
+   if(travel>45.)color=outerCity(cameraPosition,v,color);
+   color+=arrivals(v,time,travel,max(.00015,fwidth(el)));
    float grain=n(gl_FragCoord.xy+mod(floor(time*13.),112.))-.5;
    gl_FragColor=vec4(color+grain*.009,1.);
   }`
@@ -186,7 +189,7 @@ export async function createCourtyard(canvas,bytes,shots,source,initial){
  let fit,screenHeight=720,rest
  function size(options){
   const {width,height,dpr:devicePixelRatio}=options
-  const dpr=Math.min(Math.max(1,devicePixelRatio),Math.sqrt((lite?3030000:8310000)/(width*height)))
+  const dpr=Math.min(Math.max(1,devicePixelRatio),Math.sqrt((lite?1550000:7070000)/(width*height)))
   const w=Math.round(width*dpr),h=Math.round(height*dpr)
   screenHeight=h
   renderer.setSize(w,h,false)
@@ -197,9 +200,8 @@ export async function createCourtyard(canvas,bytes,shots,source,initial){
   if(!rest||fit.phone!==next.phone){
    // Use the complete overscan frame for this lens, so this index buffer
    // remains valid when browser toolbars or a resize change the crop.
-   const cam=frameCamera(createCamera(),0,next.phone,next.phone?1360/2946:4/3)
-   const visible=region(geo,[-42,-11,-1.64],[8,28,33],false,viewMatrix(cam))
-   if(rest){
+   const visible=rail.rest(next.phone)
+   if(rest&&rail.valid){
     // Static attributes are shared with the moving camera.
     for(const key of Object.keys(rest.attributes))rest.deleteAttribute(key)
     rest.dispose()
@@ -213,7 +215,8 @@ export async function createCourtyard(canvas,bytes,shots,source,initial){
   time.value=seconds
   const {a,phone,film}=fit
   frameCamera(camera,d,phone,a,film)
-  structure.geometry=d===0?rest:d<4.2?closeGeo:d<12?midGeo:geo
+  if(travel?.drift)aim(camera,travel.drift,d)
+  structure.geometry=d===0?rest:rail.moving(d,phone)
   mirror.update(camera,d)
   projected.update(d,phone,uniforms)
   uniforms.screenHeight.value=Math.min(screenHeight,1160)

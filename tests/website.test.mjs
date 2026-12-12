@@ -54,3 +54,45 @@ test('geometry works with both gzip and pre-expanded server responses',async()=>
  const preExpanded=await readGeometry(gunzipSync(mesh))
  assert.equal(preExpanded.index.count,original.index.count)
 })
+
+import {Matrix4,Vector4} from 'three'
+import {groundProjection,entranceCamera,unprojectLamp} from '../src/landmarks.js'
+import {framing,groundLens,rays,depthLens} from '../src/path.js'
+import {door,entry,findFrame} from '../src/rail.js'
+test('the selected light stays on one continuous path through the zoom',()=>{
+ for(const [w,h] of [[375,812],[390,844],[430,932],[768,1024],[1024,768],[1440,900],[3440,1440]]){
+  const {phone}=frameFit(w,h)
+  const mark={x:w*.5+(975.5/2172-.5)*Math.max(w*1.01,h*1.39),y:h*.528}
+  const eye=entranceCamera(w,h),ground=phone?1.59:1.145
+  const center=unprojectLamp(eye,.5,.5,ground)
+  const off=unprojectLamp(eye,.535,.49,ground)
+  let last=mark.x
+  for(let i=0;i<=1000;i++){
+   const t=i/1000
+   const {city,d}=findFrame(t,phone)
+   const drift=framing(mark,w,h,t)
+   const view=groundLens(w,h,d,drift)
+   const coord=center.clone().project(view),x=(coord.x+1)*w*.5
+   assert.ok(Math.abs((.5+drift.x)*w-x)<.0001,'screen alignment')
+   assert.ok(x>=last-1e-5&&x-last<=w*.00091,'step bounded and monotone')
+   last=x
+   if(city||d>560){
+    const point=off.clone().project(view)
+    const hom=groundProjection(new Matrix4(),eye,view,ground)
+    const p=new Vector4(point.x,point.y,0,1).applyMatrix4(hom)
+    assert.ok(Math.abs((.5+.5*p.x/p.w-.535)*w)<1e-4)
+    assert.ok(Math.abs((.5+.5*p.y/p.w-.49)*h)<1e-4)
+   }
+  }
+ }
+})
+test('the compact and detailed cameras have the same optical coordinates',()=>{
+ for(const phone of [false,true]) for(let i=0;i<distances.length;i++){
+  const lens=depthLens(i,phone)
+  for(const [x,y] of [[.13,.27],[-.5,-.24],[0,0],[1,-1]]){
+   const d=distances[i]+3.8
+   const p=new Vector3(x*d,y*d,d).applyMatrix4(rays(lens)).project(lens)
+   assert.ok(Math.abs(p.x-x)<1e-6&&Math.abs(p.y-y)<1e-6)
+  }
+ }
+})

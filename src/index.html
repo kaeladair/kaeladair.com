@@ -1,6 +1,7 @@
 <!doctype html>
 <html lang="en">
   <head>
+    <script>document.documentElement.classList.add('assembling')</script>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta name="theme-color" content="#030509">
@@ -8,7 +9,9 @@
     <meta name="description" content="Kael Adair. I write software for drones.">
     <link rel="canonical" href="https://kaeladair.com/">
     <link rel="preload" as="font" href="./assets/urbanist.woff2" type="font/woff2" crossorigin>
-    <link rel="preload" as="image" href="./assets/city.png">
+    <link rel="preload" as="image" href="./assets/city.webp" fetchpriority="high">
+    <link rel="preload" as="image" href="./assets/sky.webp">
+    <link rel="preload" as="image" href="./assets/thatch.webp">
     <link rel="icon" href="./assets/icon.svg" type="image/svg+xml">
     <style>
 * { box-sizing: border-box }
@@ -207,10 +210,10 @@ main h1{position:fixed;top:16%;left:8.2%;font:500 clamp(36px,3.52vw,78px)/1 Urba
   <body>
     <main>
       <div id="scene" aria-hidden="true">
-<img id="sky" alt="" src="./assets/sky.png">
+<img id="sky" alt="" src="./assets/sky.webp">
 <div id="night"></div><canvas id="air"></canvas><div id="beacon"></div><canvas id="emulsion"></canvas>
-<div id="distance"><img id="city" alt="" src="./assets/city.png"><canvas></canvas></div>
-<img id="thatch" alt="" src="./assets/thatch.png">
+<div id="distance"><img id="city" alt="" src="./assets/city.webp"><canvas></canvas></div>
+<img id="thatch" alt="" src="./assets/thatch.webp">
 <canvas id="meadow"></canvas><canvas id="near"></canvas>
 <canvas id="grain"></canvas></div>
       <h1>Kael Adair</h1>
@@ -220,6 +223,17 @@ main h1{position:fixed;top:16%;left:8.2%;font:500 clamp(36px,3.52vw,78px)/1 Urba
 <script>const city=document.querySelector('#city'),scene=city.parentNode
 const grain=document.querySelector('#grain')
 
+const firstFrame=new Set(['city','sky','thatch','lettering','grass','lamps','weather','controls'])
+function present(part){
+ if(!firstFrame.delete(part)||firstFrame.size)return
+ document.documentElement.classList.remove('assembling')
+}
+for(const id of ['city','sky','thatch']){
+ const image=document.getElementById(id)
+ const done=()=>{present(id);if(!image.naturalWidth&&id==='city')present('lamps')}
+ image.decode().then(done,done)
+}
+document.fonts.load('500 38px Urbanist','Kael Adair').then(()=>present('lettering'),()=>present('lettering'))
 const smallScreen=matchMedia('(pointer:coarse)')
 const overlookJobs=[],overlookLayouts=[]
 let overlookPending=false,overlookResize,overlookSize=''
@@ -235,8 +249,8 @@ function runOverlookJobs(){
   document.addEventListener('visibilitychange',runOverlookJobs,{once:true})
   return
  }
- if(window.inRoom){setTimeout(runOverlookJobs,250);return}
- const until=performance.now()+(smallScreen.matches?3:4)
+ if(window.inRoom&&!firstFrame.size){setTimeout(runOverlookJobs,250);return}
+ const until=performance.now()+(firstFrame.size?8:(smallScreen.matches?3:4))
  do{
   const job=overlookJobs.shift()
   if(!job.next().done)overlookJobs.push(job)
@@ -380,6 +394,7 @@ function init(){
   moving.translate(-x0,-top)
   flickers=new Float64Array(samples)
   restart()
+  present('lamps')
  }
  let planned=-1
  function fit(){
@@ -609,6 +624,7 @@ if(city.complete)startCity();else city.addEventListener('load',startCity,{once:t
   if(rev!==layoutRevision)return
   ready=true
   run()
+  present('grass')
  }
  // Advect a gust front across the hillside. Local turbulence decays in the lulls.
  function breeze(x,z){
@@ -814,6 +830,7 @@ if(city.complete)startCity();else city.addEventListener('load',startCity,{once:t
   pattern=grain.createPattern(tile,'repeat')
   watchSize(size)
   resume()
+  present('weather')
   document.addEventListener('visibilitychange',resume)
   quiet.addEventListener('change',resume)
  }

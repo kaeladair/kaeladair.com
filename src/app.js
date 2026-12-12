@@ -5,6 +5,7 @@ const room=get('room'),enter=get('mark'),exit=get('exitRoom'),scene=get('scene')
 const keys=JSON.parse(get('lights').textContent)
 const reduced=matchMedia('(prefers-reduced-motion:reduce)')
 const narrow=()=>frameFit(innerWidth,innerHeight).phone
+present('controls')
 const options=__TEST__?new URLSearchParams(location.search):null
 const study=options?.get('at')??null
 const measure=__TEST__&&options.has('metrics')
@@ -43,15 +44,16 @@ function hold(){
 }
 function paint(t){
  const {zoom,city,d}=findFrame(t,narrow())
+ const k=smooth(t/.51)
+ const drift={x:(mark.x/innerWidth-.5)*(1-k),y:(.5-mark.y/innerHeight)*(1-k)}
  if(city||!view){
-  const k=smooth((zoom-1)/(entry-1))
   const x=(innerWidth*.5-mark.x)*k,y=(innerHeight*.5-mark.y)*k
   scene.style.transform='translate3d('+x+'px,'+y+'px,0) scale('+zoom+')'
   room.style.visibility='hidden'
-  if(view&&t>.23)view.draw(elapsed,door,{motion:0,zoom:entry,rect,mark})
+  if(view&&t>.23)view.draw(elapsed,door,{motion:0,zoom:entry,rect,mark,drift})
  }else{
   const motion=.016*Math.pow(Math.sin(Math.PI*t),1.34)*smooth((entry*1.5-d/door*entry)/(entry*.66))
-  view.draw(elapsed,d,t===1?null:{motion,zoom,rect,mark})
+  view.draw(elapsed,d,t===1?null:{motion,zoom,rect,mark,drift})
   room.style.visibility='visible'
  }
 }
@@ -86,11 +88,11 @@ function ride(){
  room.hidden=false
  window.inRoom=true
  const light=settings().lite
- const duration=destination?(light?1810:2080):(light?1430:1590)
+ const duration=destination?(light?2030:2100):(light?1430:1590)
  let prev=performance.now()
  const started=prev,deltas=[]
  const step=now=>{
-  const dt=Math.max(0,now-prev)
+  const dt=Math.min(38,Math.max(0,now-prev))
   if(measure&&now>prev)deltas.push(now-prev)
   prev=now
   elapsed+=dt*.001
@@ -98,7 +100,7 @@ function ride(){
   // optical approach has extra runway while GPU resources arrive.
   const next=at+(destination?1:-1)*dt/duration
   if(!view&&destination&&next>.205){
-   const limit=narrow()?.352:.32
+   const limit=narrow()?.341:.332
    at=limit-(limit-Math.max(at,.205))*Math.exp(-dt/455)
   }else at=clamp(next)
   paint(at)

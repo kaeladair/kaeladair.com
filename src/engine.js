@@ -34,7 +34,25 @@ export async function engine({canvas,config,keys,city,geometry,peaks}){
   if(!pictures[narrow(next)])await photographs(narrow(next))
   if(current===next)view.size(next)
  }
- return {resize,draw:view.draw}
+ const gl=view.renderer.getContext()
+ // A submitted frame can still be several GPU frames away from display.
+ // Keep exactly one submission in flight and never block the browser.
+ function presented(){
+  if(!gl.fenceSync||gl.isContextLost())return Promise.resolve()
+  const fence=gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0)
+  if(!fence)return Promise.resolve()
+  gl.flush()
+  return new Promise(resolve=>{
+   function poll(){
+    if(gl.isContextLost()){resolve();return}
+    if(gl.clientWaitSync(fence,0,0)===gl.TIMEOUT_EXPIRED){setTimeout(poll,3);return}
+    gl.deleteSync(fence);resolve()
+   }
+   setTimeout(poll,1)
+  })
+ }
+ await presented()
+ return {resize,draw:view.draw,presented}
 }
 if(onWorker){
  let view
@@ -49,6 +67,7 @@ if(onWorker){
     self.postMessage({type:'sized'})
    }else if(data.action==='frame'){
     view.draw(...data.args)
+    await view.presented()
     self.postMessage({type:'drew'})
    }
   }catch(e){

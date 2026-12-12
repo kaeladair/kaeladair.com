@@ -53,9 +53,9 @@ void main(){ gl_FragColor=vec4(0.); }
 `
 // A sampled light field. A depth test in each projector keeps a surface
 // from picking up the light assigned to a nearer wall, leaf or baluster.
-export function projectors(renderer,geometry,photographs,lite=false){
+export function projectors(renderer,geometry,photographs,lite=false,rail){
  const material=new ShaderMaterial({side:DoubleSide,vertexShader:maskVertex,fragmentShader:maskFragment,colorWrite:false})
- const caster=new Mesh(geometry,material)
+ const caster=new Mesh(geometry,[material])
  const refs=[null,null]
  const dummies=new Scene()
  dummies.add(caster)
@@ -83,6 +83,7 @@ export function projectors(renderer,geometry,photographs,lite=false){
    const depth=new DepthTexture(w,h,UnsignedShortType)
    const target=new WebGLRenderTarget(w,h,{format:RedFormat,minFilter:NearestFilter,magFilter:NearestFilter,depthTexture:depth})
    renderer.setRenderTarget(target)
+   caster.geometry=rail.moving(d,phone)
    renderer.render(dummies,cam)
    const light=textureFor(img,i===0)
    renderer.initTexture(light)
