@@ -34,21 +34,13 @@ export function reflection(renderer,geo,light,lite=false){
  const model=new Mesh(region(geo,[-33,-18,-.18],[12,23,31],true),mat)
  model.frustumCulled=false
  scene.add(model)
- let previous,zoom,rise
- const prior=new Vector3()
+ let previous
  function update(main,d){
-  if(d>24.2)return
-  main.getWorldDirection(forward)
-  const projection=main.projectionMatrix.elements
-  // The mirror has optical overscan. Reuse it for small changes of view.
-  // Rays sample the previous projection matrix, never the new lens.
-  if(d===0&&previous===0&&main.aspect===camera.aspect&&zoom===projection[0]&&
-     Math.abs(projection[9]-rise)<.11&&prior.dot(forward)>.9976&&
-     Math.abs(main.position.x-camera.position.x)<.001)return
-  previous=d;prior.copy(forward);zoom=projection[0];rise=projection[9]
+  if(d>24.2 || (d===0&&previous===0&&main.aspect===camera.aspect))return
+  previous=d
   camera.position.copy(main.position);camera.position.z=-.356-main.position.z
   camera.aspect=main.aspect
-  forward.z*=-1
+  main.getWorldDirection(forward);forward.z*=-1
   camera.up.set(0,0,1)
   camera.lookAt(forward.add(camera.position))
   camera.updateMatrixWorld(true)

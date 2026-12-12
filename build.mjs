@@ -8,29 +8,10 @@ const read=(path,encoding)=>readFile(new URL(path,project),encoding)
 const output=(path,contents)=>writeFile(new URL('public/'+path,project),contents)
 await mkdir(new URL('public/assets/',project),{recursive:true})
 
-// The browser never needs shader comments or indentation. Only compact
-// the literal GLSL in these modules. Leave #version on its own line.
-const glsl={name:'compact-shaders',setup(b){
- b.onLoad({filter:/\/(?:aviation|night|district|cityGlass|dollyShaders|precision)\.js$/},async({path})=>{
-  const file=await readFile(path,'utf8')
-  const contents=file.replace(/\x60([^\x60]*)\x60/g,(_,shader)=>{
-   const clean=shader.replace(/\/\/[^\n]*/g,'').replace(/\s+/g,' ')
-     .replace(/\s*([{}()[\],;=*\/])\s*/g,'$1')
-     .replace('#version 300 es ','#version 300 es\n')
-   return '\x60'+clean+'\x60'
-  })
-  return {contents}
- })
-}}
-
 const assembly=await build({
- plugins:[glsl],
  entryPoints:['src/app.js'],bundle:true,write:false,minify:true,
  define:{__TEST__:'false'},target:'es2020',legalComments:'inline',
  banner:{js:'/*! Three.js. See three-LICENSE.txt for the MIT license. */'}
-})
-const controls=await build({
- entryPoints:['src/turns.js'],format:'esm',bundle:true,write:false,minify:true,target:'es2020'
 })
 const worker=await build({
  entryPoints:['src/engine.js'],bundle:true,write:false,minify:true,
@@ -59,12 +40,10 @@ const pass=prefix=>Promise.all(rail.map(n=>asset(prefix+n+'.webp')))
 const pathMaps=await Promise.all(['w','n'].map(prefix=>Promise.all(['.dolly.webp','.parallax.gz','.rest.webp','.visibility.gz'].map(suffix=>asset(prefix+suffix)))))
 const desk=await Promise.all(['w','n'].map(k=>Promise.all([...Array.from({length:8},(_,i)=>asset(k+'.desk'+(i+1)+'.webp')),asset(k+'.desk.gz')])))
 page=page.replace('>MONITOR<','>'+JSON.stringify(desk)+'<')
-const looks=await Promise.all(['w','n','d'].map(k=>Promise.all(['.look.webp','.mobile.webp','.look.gz'].map(suffix=>asset(k+suffix)))))
-page=page.replace('>LOOKS<','>'+JSON.stringify(looks)+'<')
 const maps=await Promise.all([pass('w'),pass('n'),Promise.all([asset('ripples.webp'),asset('pane.webp')])])
 await Promise.all([
  ...['sky.webp','city.webp','thatch.webp','icon.svg','urbanist.woff2','three-LICENSE.txt'].map(name=>asset(name)),
- asset('turns.js',controls.outputFiles[0].contents),asset('engine.js',worker.outputFiles[0].contents),asset('court.mesh.gz',mesh),asset('courtyard.js',assembly.outputFiles[0].contents)
+ asset('engine.js',worker.outputFiles[0].contents),asset('court.mesh.gz',mesh),asset('courtyard.js',assembly.outputFiles[0].contents)
 ])
 page=page.replace('>ROUTE<','>'+JSON.stringify(pathMaps)+'<')
 const hints=pathMaps.map(([sheet,depth,rest],i)=>[sheet,depth,rest].map(uri=>{

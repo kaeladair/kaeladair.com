@@ -40,13 +40,9 @@ function restIndex(geo,mask,count){
  if(j!==count*3)throw Error('Rest index mismatch')
  return view(geo,new geo.index.constructor(out,1),[[0,j]])
 }
-export async function railVisibility(geo,restOnly=false){
+export async function railVisibility(geo){
  const full=view(geo,geo.index,[[0,geo.index.count]])
  const fallback={moving:()=>full,rest:()=>full,valid:false}
- if(restOnly&&geo.index.count===config.n*3&&geo.attributes.position.count===config.nv){
-  const bits=await Promise.all(restBits.map(decode))
-  return {valid:true,rest:phone=>restIndex(geo,bits[+phone],config.rest[+phone]),moving:()=>full}
- }
  if(!matches(geo))return fallback
  const [groups,landscape,portrait]=await Promise.all([decode(labels),...restBits.map(decode)])
  if(groups.length!==config.n||landscape.length!==Math.ceil(config.n/8)||portrait.length!==landscape.length)return fallback

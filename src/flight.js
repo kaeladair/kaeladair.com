@@ -124,23 +124,19 @@ export function projectors(renderer,geometry,photographs,lite=false,rail){
 }
 export const projectedUniforms={key0:{},key1:{},light0:{},light1:{},depth0:{},depth1:{},range0:{},range1:{},fraction:{value:0},travel:{value:0},phone:{value:0}}
 export const projectorFrag=`
-uniform sampler2D lookMap;
-uniform float look;
 uniform sampler2D light0;
 uniform sampler2D light1;
 uniform sampler2D depth0;
 uniform sampler2D depth1;
-uniform vec2 depthCrop0,depthCrop1;
 uniform vec2 range0,range1;
 uniform mat4 key0,key1;
 uniform float fraction,travel,phone,monitor;
-vec4 shine(vec3 q,mat4 projector,sampler2D radiant,sampler2D shadow,vec2 limits,vec2 crop){
+vec4 shine(vec3 q,mat4 projector,sampler2D radiant,sampler2D shadow,vec2 limits){
  vec4 a=projector*vec4(q,1.);
  vec2 uv=a.xy/a.w*.5+.5;
  vec2 m=min(uv,1.-uv);
  float ok=smoothstep(.0,.014,min(m.x,m.y))*step(.02,a.w);
- vec2 st=monitor>0.?uv*crop:uv;
- float depth=texture2D(shadow,st).r;
+ float depth=texture2D(shadow,uv).r;
  float z=limits.x*limits.y/((1.-depth)*limits.y+depth*limits.x);
  float err=abs(a.w-z);
  float allowance=monitor>0. ? .0018+.003*max(0.,a.w) : .005+.00395*max(0.,a.w);
@@ -149,34 +145,26 @@ vec4 shine(vec3 q,mat4 projector,sampler2D radiant,sampler2D shadow,vec2 limits,
  // bright rim. Prefer the other projector at those occluding edges.
  if(monitor>0.&&quality>0.){
   vec2 t=.85/vec2(textureSize(shadow,0));
-  float h=min(min(texture2D(shadow,st+t).r,texture2D(shadow,st-t).r),
-              min(texture2D(shadow,st+vec2(t.x,-t.y)).r,texture2D(shadow,st+vec2(-t.x,t.y)).r));
+  float h=min(min(texture2D(shadow,uv+t).r,texture2D(shadow,uv-t).r),
+              min(texture2D(shadow,uv+vec2(t.x,-t.y)).r,texture2D(shadow,uv+vec2(-t.x,t.y)).r));
   float adjacent=limits.x*limits.y/((1.-h)*limits.y+h*limits.x);
   quality*=1.-.995*smoothstep(1.6,4.9,(a.w-adjacent)/allowance);
  }
  return vec4(texture2D(radiant,vec2(uv.x,1.-uv.y),-.15).rgb,ok*quality);
 }
-vec3 stationaryLight(vec3 p,mat4 projector,sampler2D radiant){
- vec4 st=projector*vec4(p,1.);
- vec2 uv=vec2(.5)+vec2(.5,-.5)*st.xy/max(.00002,st.w);
- vec3 c=texture2D(radiant,uv,-.15).rgb;
- if(look<=0.)return c;
- vec2 edge=min(uv,1.-uv);
- float margin=min(edge.x,edge.y);
- float w=smoothstep(.002,.064,margin)*step(.01,st.w);
- if(w>=1.)return c;
- vec3 v=normalize(p-cameraPosition);
- vec2 globe=vec2(.5+atan(v.x,v.y)*.159154943,.5-asin(clamp(v.z,-1.,1.))*.318309886);
- vec3 around=texture2D(lookMap,globe).rgb;
- return mix(around,c,w);
-}
 vec3 exposure(vec3 pos,vec3 n,vec3 albedo){
  // At the desk the eye and final projector coincide. Skip both depth
  // lookups and preserve the full contrast of the printed legends.
- if(monitor>=1.)return stationaryLight(pos,key1,light1);
- if(travel<.001&&monitor<=0.)return stationaryLight(pos,key0,light0);
- vec4 a=shine(pos,key0,light0,depth0,range0,depthCrop0);
- vec4 b=shine(pos,key1,light1,depth1,range1,depthCrop1);
+ if(monitor>=1.){
+  vec4 st=key1*vec4(pos,1.);
+  return texture2D(light1,vec2(.5)+vec2(.5,-.5)*st.xy/st.w,-.15).rgb;
+ }
+ if(travel<.001&&monitor<=0.){
+  vec4 st=key0*vec4(pos,1.);
+  return texture2D(light0,vec2(.5)+vec2(.5,-.5)*st.xy/st.w,-.15).rgb;
+ }
+ vec4 a=shine(pos,key0,light0,depth0,range0);
+ vec4 b=shine(pos,key1,light1,depth1,range1);
  // View-dependent reflections and edge disocclusions move continuously.
  float x=(1.-fraction)*a.a,y=fraction*b.a;
  float keep=smoothstep(.0,.099,x+y);

@@ -24,13 +24,6 @@ html.assembling,html.assembling body{background:#04080c}
 @media(hover:hover){#computer:hover:after{opacity:1}}
 #computer:focus-visible:after,#computer:active:after{opacity:1}
 #computer[aria-busy=true]{cursor:progress}
-#room[data-look]{cursor:grab}
-#room[data-drag],#room[data-drag] #computer{cursor:grabbing}
-#room[data-look] #computer{touch-action:none}
-#computer[aria-expanded=true]:after{display:none}
-#room{user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
-#room img{pointer-events:none}
-#room[data-drag] #computer:after{opacity:0}
 #profile{position:absolute;pointer-events:none;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;white-space:pre}
 #room[data-shot=paper] #profile{clip-path:none;box-sizing:border-box;white-space:pre-line;color:#b9ece2;text-shadow:0 0 .5em #9affff77;background:radial-gradient(#052531,#02131a);font-family:Menlo,monospace;line-height:1.42;border-radius:6%;transform:translate(-50%,-50%);text-align:left}
 #room[data-shot=paper] img{transform:translate(-50%,-50%);object-fit:fill;inset:auto}

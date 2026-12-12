@@ -32,7 +32,6 @@ export function setMonitorCamera(camera,view){
  return camera
 }
 
-function releaseArray(){this.array=null}
 function monitorGeometry(data){
  const g=new BufferGeometry()
  g.setAttribute('position',new BufferAttribute(data.positions,3))
@@ -42,54 +41,36 @@ function monitorGeometry(data){
  // The courtyard mesh uses a material array. Keep one immutable index
  // buffer, switching its draw range for the two halves of this path.
  g.addGroup(0,data.indices.length,0)
- // The compact arrays are private to the desk and immutable. Three
- // needs the bounds for render sorting after its first upload.
- g.computeBoundingSphere()
- for(const attribute of [g.index,...Object.values(g.attributes)])attribute.onUpload(releaseArray)
  return g
 }
 
-function slot(phone,first){
+function slot(phone){
  // A .012 m near plane needs more precision than the distant rail's
  // 16-bit targets. R8 is only a placeholder colour attachment.
- // Slot zero accommodates both the original courtyard and the closer
- // keys. Set the exact baked viewport without reallocating on reversal.
  const w=phone?684:1620,h=phone?1200:900
- const firstW=phone?650:1600,firstH=phone?1408:1200
- const height=first?firstH:h
- const depth=new DepthTexture(w,height,UnsignedIntType)
- const target=new WebGLRenderTarget(w,height,{
+ const depth=new DepthTexture(w,h,UnsignedIntType)
+ const target=new WebGLRenderTarget(w,h,{
   format:RedFormat,minFilter:NearestFilter,magFilter:NearestFilter,depthTexture:depth,
  })
- const scale=[1,h/height]
- function crop(key){
-  const width=key===0?firstW:w,rows=key===0?firstH:h
-  target.viewport.set(0,0,width,rows)
-  scale[0]=width/w
-  scale[1]=rows/height
- }
- return {key:-1,target,depth,scale,crop}
+ return {key:-1,target,depth}
 }
 
-// The caller can close each decoded bitmap immediately after add(). Only
-// finish() commits the track. Key zero stays owned by the courtyard.
-export function monitorTrack(renderer,first,data,phone){
- const keys=[first],memory=[slot(phone,true),slot(phone,false)]
+// Set up once, after the compact mesh and all eight bitmaps are available.
+// Keep key zero owned by the courtyard, including its original projection.
+export function monitorTrack(renderer,first,data,pictures,phone){
+ const keys=[first],memory=[slot(phone),slot(phone)]
  const geometry=monitorGeometry(data)
- const ranges=data.ranges
- data=null
  const masks=new Scene(),caster=new Mesh(geometry,depthMaterial())
  caster.frustumCulled=false
  masks.add(caster)
  function band(t){
-  const range=ranges[t<.375?0:1]
+  const range=data.ranges[t<.375?0:1]
   geometry.setDrawRange(range[0],range[1])
  }
  function prepareDepth(i){
   const slot=memory[i&1]
   if(slot.key===i)return
   band(monitorKeys[i])
-  slot.crop(i)
   renderer.setRenderTarget(slot.target)
   renderer.render(masks,keys[i].camera)
   slot.key=i
@@ -110,7 +91,6 @@ export function monitorTrack(renderer,first,data,phone){
   uniforms['light'+j].value=key.tex
   uniforms['range'+j].value=key.nf
   uniforms['depth'+j].value=memory[i&1].depth
-  uniforms['depthCrop'+j].value=memory[i&1].scale
  }
  function draw(camera,uniforms,ratio,t,seconds){
   setMonitorCamera(camera,monitorView(t,phone,ratio))
@@ -126,38 +106,31 @@ export function monitorTrack(renderer,first,data,phone){
   uniforms.travel.value=0
   return geometry
  }
- let disposed=false,loaded=0
  function dispose(){
-  if(disposed)return
-  disposed=true
   geometry.dispose()
   caster.material.dispose()
   for(const ref of memory)ref.target.dispose()
-  for(let i=1;i<keys.length;i++)keys[i]?.tex.dispose()
-  keys.length=0
+  for(let i=1;i<keys.length;i++)keys[i].tex.dispose()
  }
- function add(index,bitmap){
-  const i=index+1
-  if(disposed||!Number.isInteger(index)||index<0||index>=8||keys[i]||!bitmap?.width||!bitmap.height)
-   throw Error('Invalid monitor image')
-  const view=monitorView(monitorKeys[i],phone,phone?.57:1.8,phone?1.48:1.42)
-  const camera=setMonitorCamera(new PerspectiveCamera(),view)
-  const tex=textureFor(bitmap,i===8)
-  keys[i]={camera,tex,matrix:viewMatrix(camera),nf:[camera.near,camera.far]}
-  renderer.initTexture(tex)
-  loaded++
- }
- function finish(){
-  if(disposed||loaded!==8)return false
+ try{
+  for(let i=1;i<=8;i++){
+   const view=monitorView(monitorKeys[i],phone,phone?.57:1.8,phone?1.48:1.42)
+   const camera=setMonitorCamera(new PerspectiveCamera(),view)
+   const tex=textureFor(pictures[i-1],i===8)
+   keys.push({camera,tex,matrix:viewMatrix(camera),nf:[camera.near,camera.far]})
+   renderer.initTexture(tex)
+  }
   pair(0)
-  return true
+ }catch(error){
+  dispose()
+  throw error
  }
- return {phone,add,finish,draw,dispose}
+ return {phone,draw,dispose}
 }
 
 export function profileTexture(renderer){
  const texture=new CanvasTexture(profileCanvas())
  texture.minFilter=LinearMipmapLinearFilter
- try{renderer.initTexture(texture)}catch(error){texture.dispose();throw error}
+ renderer.initTexture(texture)
  return texture
 }
