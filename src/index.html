@@ -985,9 +985,12 @@ place()
   <img id="transport" alt="" decoding="async">
   <canvas aria-hidden="true" id="dolly"></canvas>
   <canvas aria-hidden="true" id="court"></canvas>
+  <button type="button" id="computer" aria-label="Open the computer" aria-expanded="false" aria-controls="profile" hidden></button>
+<div id="profile" role="status" aria-live="polite"></div>
   <button type="button" id="exitRoom" aria-label="Home" hidden>Home</button>
 </section>
 <script id="route" type="application/json">ROUTE</script>
+<script id="monitor" type="application/json">MONITOR</script>
 <script id="lights" type="application/json">LIGHTS</script>
 <script type="application/octet-stream" id="geometry" data-src="./assets/court.mesh.gz"></script>
 <script type="text/plain" id="engine" data-src="./assets/engine.js"></script>

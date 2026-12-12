@@ -1,3 +1,5 @@
+import {profileText} from './profile'
+import {monitorCamera,glass} from './monitorCamera'
 import {connect,settings} from './bridge'
 import {clamp,smooth,frameFit,findFrame,entry,door} from './rail'
 import {framing} from './rail'
@@ -28,7 +30,106 @@ if(measure){
 }
 let pendingFlight=false
 let view,traveller,loading,at=0,target=false,frame=0,last=0,elapsed=0,mark,rect,traveling=false,initialized=false,readyTime=''
+const computer=get('computer'),profile=get('profile')
+const desk=JSON.parse(get('monitor').textContent)
+let focusDesk=location.hash==='#computer',progress=0,started=null,readyLens=null,missing=false,waitDesk
+const onComputer=(phone,ok,reason)=>{
+ if(narrow()!==phone)return
+ readyLens=ok?phone:null;missing=!ok
+ room.dataset.computer=ok?'ready':'fallback'
+ if(!ok&&__TEST__)console.warn('Monitor',reason)
+ if(focusDesk&&target&&at===1&&!traveling)inspect()
+}
+function locate(){
+ const lens=monitorCamera(0,narrow(),innerWidth/innerHeight)
+ const rel=glass.map((v,i)=>v-lens.eye[i])
+ const project=axis=>rel.reduce((d,x,i)=>d+x*axis[i],0)
+ const scale=innerWidth/(lens.film*project(lens.forward))
+ const x=innerWidth/2+scale*project(lens.right)
+ const y=(1+lens.sy)*innerHeight/2-scale*project(lens.up)
+ computer.style.cssText='left:'+x+'px;top:'+y+'px;width:'+(.455*scale)+'px;height:'+(.424*scale)+'px;--glass:'+(.256*scale)+'px'
+}
+function controls(){
+ const label=focusDesk?'Back':'Home'
+ exit.textContent=label;exit.setAttribute('aria-label',label)
+ computer.hidden=!target||traveling||!!progress||focusDesk
+ computer.setAttribute('aria-expanded',String(focusDesk))
+ if(!computer.hidden)locate()
+ if(!focusDesk)profile.textContent=''
+}
+function here(){
+ return [elapsed,0,progress?{monitor:smooth(progress),profileSeconds:reduced.matches?-1:Math.max(0,elapsed-(started??elapsed))}:null]
+}
+function paper(){
+ if(!target||!focusDesk)return
+ clearTimeout(waitDesk);cancelAnimationFrame(frame)
+ computer.removeAttribute('aria-busy')
+ const phone=narrow(),url=desk[+phone][7]
+ const f=monitorCamera(1,phone,innerWidth/innerHeight)
+ const source=monitorCamera(1,phone,phone?.57:1.8,true)
+ const w=innerWidth*source.film*(phone?1.48:1.42)/f.film
+ const h=w/source.ratio,y=innerHeight*.4695
+ const size=innerWidth*.271/(.48*f.film)
+ bake.src=url.startsWith('./')?url:'data:image/webp;base64,'+url
+ bake.style.cssText='width:'+w+'px;height:'+h+'px;left:50%;top:'+(y+.0305*h/(phone?1.48:1.42))+'px'
+ profile.style.cssText='left:50%;top:'+y+'px;width:'+size+'px;height:'+(size*.75)+'px;font-size:'+size*.061+'px;padding:'+size*.074+'px'
+ profile.textContent=profileText;shot('paper')
+ progress=1
+ controls()
+}
+function inspect(){
+ clearTimeout(waitDesk)
+ if(!target||traveling||at!==1)return
+ controls()
+ if(!focusDesk){
+  bake.removeAttribute('style');profile.removeAttribute('style')
+  computer.removeAttribute('aria-busy')
+  if(room.dataset.shot==='paper'){progress=0;started=null;settle(true,false);return}
+ }
+ if(reduced.matches||missing||!capable||options?.has('cold')){
+  if(focusDesk)paper()
+  else{progress=0;started=null;settle(true,false)}
+  return
+ }
+ if(!view||readyLens!==narrow()){
+  if(!focusDesk){progress=0;started=null;settle(true,false);return}
+  computer.setAttribute('aria-busy','true')
+  waitDesk=setTimeout(paper,2200)
+  return
+ }
+ computer.removeAttribute('aria-busy')
+ cancelAnimationFrame(frame)
+ shot('court')
+ if(document.hasFocus())exit.focus({preventScroll:true,focusVisible:false})
+ const into=focusDesk
+ let prev=performance.now()
+ const tick=now=>{
+  if(document.hidden||into!==focusDesk||traveling)return
+  const dt=clamp((now-prev)/40)*40
+  prev=now
+  elapsed+=dt*.001
+  progress=clamp(progress+dt*(into?1/1360:-1/1120))
+  if(started===null&&progress>=.66)started=elapsed
+  if(!progress)started=null
+  view.draw(...here())
+  if(progress!==+into){frame=requestAnimationFrame(tick);return}
+  room.dataset.focus=into?'screen':'room'
+  if(into)profile.textContent=profileText
+  controls()
+  if(!into&&document.hasFocus())computer.focus({preventScroll:true,focusVisible:false})
+  hold()
+ }
+ if(__TEST__&&options.has('pose')&&focusDesk){
+  const u=clamp(Number(options.get('pose')))
+  view.draw(elapsed,0,{monitor:u,profileSeconds:-1})
+  room.dataset.focus='paused'
+  return
+ }
+ room.dataset.focus='moving'
+ frame=requestAnimationFrame(tick)
+}
 function still(){
+ bake.removeAttribute('style')
  const data=route[+narrow()][2]
  const url=data.startsWith('./')?data:'data:image/webp;base64,'+data
  if(bake.getAttribute('src')!==url)bake.src=url
@@ -50,7 +151,7 @@ function hold(){
   if(document.hidden||traveling||!target||!view)return
   if(!last||now-last>=31){
    elapsed+=last?Math.min(.08,.001*(now-last)):0;last=now
-   view.draw(elapsed)
+   view.draw(...here())
   }
   frame=requestAnimationFrame(run)
  }
@@ -60,6 +161,7 @@ function shot(mode){
  if(room.dataset.shot!==mode)room.dataset.shot=mode
 }
 function expose(){
+ if(focusDesk&&progress){inspect();return}
  const settleDetail=traveller&&room.dataset.shot==='dolly'&&!reduced.matches
  view.draw(elapsed)
  shot(settleDetail?'detail':'court')
@@ -129,7 +231,9 @@ function settle(inside,focus=true){
    expose()
   }else if(traveller){center();paint(1)}
   else{shot('still');still()}
-  hold()
+  controls()
+  if(focusDesk)inspect()
+  else hold()
  }else if(view&&traveller)view.sample(elapsed)
  if(pendingDetail&&traveller)requestAnimationFrame(()=>{if(pendingDetail)prepareDetail(pendingDetail)})
  if(focus&&document.hasFocus())(inside?exit:enter).focus({preventScroll:true,focusVisible:false})
@@ -141,7 +245,7 @@ function ride(){
  setTravel(true)
  center()
  scene.style.willChange='transform'
- enter.hidden=exit.hidden=true
+ computer.hidden=enter.hidden=exit.hidden=true
  room.hidden=false
  window.inRoom=true
  const duration=destination?2020:1640
@@ -179,6 +283,7 @@ function ride(){
 function unavailable(error){
  if(__TEST__)console.warn('Static courtyard',String(error).slice(0,360))
  view=null
+ missing=true;readyLens=null
  loading=null
  const previous=get('court')
  previous.replaceWith(previous.cloneNode(false))
@@ -242,12 +347,12 @@ function load(){
  if(!capable||reduced.matches||options?.has('cold'))return
  if(!loading)loading=(async()=>{
   const start=performance.now()
-  view=await connect({keys,masks:route.map(entry=>entry[3]),onDetail:prepareDetail,onLight:useLight,onResize:()=>{if(!traveling&&target)view?.draw(elapsed)},onLost:unavailable,restOnly:!!traveller||pendingFlight||settings().lite})
+  view=await connect({keys,desk,onComputer,masks:route.map(entry=>entry[3]),onDetail:prepareDetail,onLight:useLight,onResize:()=>{if(!traveling&&target&&room.dataset.shot!=='paper')view?.draw(...here())},onLost:unavailable,restOnly:!!traveller||pendingFlight||settings().lite})
   if(view.config.width!==innerWidth||view.config.height!==innerHeight)view.size()
   room.dataset.thread=view.thread
   room.dataset.renderer='webgl'
   if(measure&&!traveling&&at===0)report.textContent=readyTime+' · '+view.thread+' '+Math.round(performance.now()-start)+' ms'
-  if(!traveling&&target&&at===1){expose();hold()}
+  if(!traveling&&target&&at===1){if(room.dataset.shot!=='paper')expose();if(focusDesk)inspect();else hold()}
   else if(study!==null&&!traveller){center();paint(at)}
  })().catch(unavailable)
  return loading
@@ -264,20 +369,29 @@ function go(entering,immediate=false){
  else ride()
  if(entering&&initialized)load()
 }
-function change(inside){
- if(inside===target)return
- const hash=inside?'#about':''
+function navigate(hash,replace=false){
  if(location.hash!==hash){
-  try{history.pushState({courtyard:inside},'',location.pathname+location.search+hash)}catch{location.hash=hash}
+  try{history[replace?'replaceState':'pushState']({fromDesk:hash==='#computer'},'',location.pathname+location.search+hash)}catch{location.hash=hash}
  }
- go(inside)
+ historyChanged()
 }
-enter.onclick=()=>change(true)
-exit.onclick=()=>change(false)
-addEventListener('keydown',e=>{if(e.key==='Escape'&&target){e.preventDefault();change(false)}})
+function back(){
+ if(!focusDesk)navigate('')
+ else if(history.state?.fromDesk)history.back()
+ else navigate('#about',true)
+}
+computer.onclick=()=>navigate('#computer')
+enter.onclick=()=>navigate('#about')
+exit.onclick=back
+addEventListener('keydown',e=>{if(e.key==='Escape'&&target){e.preventDefault();back()}})
 function historyChanged(){
- const next=location.hash==='#about'
- if(next!==target)go(next)
+ const next=location.hash==='#about'||location.hash==='#computer'
+ const before=focusDesk
+ focusDesk=location.hash==='#computer'
+ if(next!==target){
+  if(!next){clearTimeout(waitDesk);progress=0;started=null;profile.textContent=''}
+  go(next)
+ }else if(before!==focusDesk&&next)inspect()
 }
 addEventListener('popstate',historyChanged)
 addEventListener('hashchange',historyChanged)
@@ -294,6 +408,7 @@ addEventListener('pageshow',event=>{
 })
 reduced.addEventListener('change',()=>{
  if(traveling)settle(target)
+ else if(focusDesk)inspect()
  else hold()
  if(!reduced.matches&&!traveller)prepare()
 })
@@ -307,7 +422,17 @@ async function resize(){
  if(traveling){center();return}
  if(study!==null&&at<1){center();paint(at)}
  else if(at===1&&!view)settle(true,false)
- if(view)view.size()
+ if(target&&at===1){
+  if(!focusDesk)locate()
+  else if(room.dataset.shot==='paper')paper()
+  else if(readyLens!==narrow()){
+   cancelAnimationFrame(frame)
+   readyLens=null
+   delete room.dataset.computer
+   if(progress)paper()
+  }
+ }
+ if(view)view.size(here())
 }
 addEventListener('resize',()=>{
  cancelAnimationFrame(resizing)
@@ -323,7 +448,7 @@ addEventListener('resize',()=>{
  })
 })
 async function prepare(){
- if(location.hash==='#about')go(true,true)
+ if(location.hash==='#about'||focusDesk)go(true,true)
  // Never hold up the artwork indefinitely for an optional camera asset.
  pendingFlight=capable&&!reduced.matches&&!options?.has('full')
  const safety=setTimeout(()=>{

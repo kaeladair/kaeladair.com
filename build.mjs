@@ -38,6 +38,8 @@ if(!points||!indices||!parts||indices%3)throw new Error('Geometry failed validat
 const rail=['0','0_22','0_62','1','1_45','2_9','5','8','12','17','23','32','45','65','97','146','224','340']
 const pass=prefix=>Promise.all(rail.map(n=>asset(prefix+n+'.webp')))
 const pathMaps=await Promise.all(['w','n'].map(prefix=>Promise.all(['.dolly.webp','.parallax.gz','.rest.webp','.visibility.gz'].map(suffix=>asset(prefix+suffix)))))
+const desk=await Promise.all(['w','n'].map(k=>Promise.all([...Array.from({length:8},(_,i)=>asset(k+'.desk'+(i+1)+'.webp')),asset(k+'.desk.gz')])))
+page=page.replace('>MONITOR<','>'+JSON.stringify(desk)+'<')
 const maps=await Promise.all([pass('w'),pass('n'),Promise.all([asset('ripples.webp'),asset('pane.webp')])])
 await Promise.all([
  ...['sky.webp','city.webp','thatch.webp','icon.svg','urbanist.woff2','three-LICENSE.txt'].map(name=>asset(name)),

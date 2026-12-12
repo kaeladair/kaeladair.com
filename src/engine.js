@@ -1,4 +1,5 @@
 import {readGeometry} from './geometry.js'
+import {monitorMesh} from './monitor_masks.js'
 import {precisionMesh} from './precision_masks.js'
 import {createCourtyard} from './courtyard'
 import {frameFit} from './rail'
@@ -21,7 +22,7 @@ async function model(data){
  if(!response.ok)throw new Error('Unable to load geometry')
  return new Uint8Array(await response.arrayBuffer())
 }
-export async function engine({canvas,config,keys,city,geometry,peaks,beforeBuild,onDetail,onLight,maskSources}){
+export async function engine({canvas,config,keys,city,geometry,peaks,beforeBuild,onDetail,onLight,maskSources,monitors,onComputer}){
  const pictures=[],pending=[]
  const narrow=options=>+frameFit(options.width,options.height).phone
  function photographs(id){
@@ -45,6 +46,37 @@ export async function engine({canvas,config,keys,city,geometry,peaks,beforeBuild
  if(beforeBuild)await beforeBuild()
  const view=await createCourtyard(canvas,geo,pictures,source,config,peaks)
  let current=config
+ let generation=0,deskId=-1
+ async function warm(){
+  const lens=narrow(current)
+  if(!monitors||!onComputer||deskId===lens)return
+  const version=++generation
+  deskId=lens
+  const parts=monitors[lens]
+  const active=()=>version===generation&&narrow(current)===lens
+  let inputs=[]
+  try{
+   const [data,maps]=await Promise.all([
+    model(parts[8]).then(bytes=>monitorMesh(geo.attributes.position.array,geo.index.array,
+      geo.attributes.kind.array,geo.attributes.normal.array,!!lens,bytes)),
+    Promise.all(parts.slice(0,8).map(async page=>{
+     const map=await decode(page)
+     if(!active()){map.close?.();return null}
+     inputs.push(map);return map
+    }))
+   ])
+   if(!active()||!view.prepareMonitor(data,maps,!!lens))return
+   await presented()
+   if(active())onComputer(!!lens,true)
+  }catch(error){
+   if(active()){
+    deskId=-1
+    onComputer(!!lens,false,String(error?.message??error).slice(0,220))
+   }
+  }finally{
+   for(const bitmap of inputs)bitmap.close?.()
+  }
+ }
  // Capture in the rendering task. Only a fully drawn frame may be used as
  // a projector, before the compositor recycles the drawing buffer.
  function sample(seconds){
@@ -53,11 +85,16 @@ export async function engine({canvas,config,keys,city,geometry,peaks,beforeBuild
   createImageBitmap(canvas).then(img=>onLight(img)).catch(()=>{})
  }
  sample()
- async function resize(next){
+ async function resize(next,pose){
   if(onDetail&&narrow(next)!==narrow(current))detail(geo,next)
   current=next
   if(!pictures[narrow(next)])await photographs(narrow(next))
-  if(current===next){view.size(next);sample(0)}
+  if(current===next){
+   view.size(next)
+   if(pose&&pose[2]?.monitor>0)view.draw(...pose)
+   else sample(0)
+   warm()
+  }
  }
  const gl=view.renderer.getContext()
  // A submitted frame can still be several GPU frames away from display.
@@ -77,7 +114,8 @@ export async function engine({canvas,config,keys,city,geometry,peaks,beforeBuild
   })
  }
  await presented()
- return {resize,draw:view.draw,presented,sample}
+ warm()
+ return {resize,draw:view.draw,presented,sample,warm}
 }
 if(onWorker){
  let view,resumeBuild
@@ -90,6 +128,7 @@ if(onWorker){
      self.postMessage({type:'prepared'})
     })
     if(data.config.restOnly)data.onDetail=mesh=>self.postMessage({type:'detail',mesh},[mesh.positions.buffer,mesh.indices.buffer])
+    data.onComputer=(phone,ok,error)=>self.postMessage({type:'computer',phone,ok,error})
     data.onLight=img=>self.postMessage({type:'light',img},[img])
     view=await engine(data)
     self.postMessage({type:'ready'})
@@ -97,7 +136,7 @@ if(onWorker){
     resumeBuild?.()
     resumeBuild=null
    }else if(data.action==='size'){
-    await view.resize(data.config)
+    await view.resize(data.config,data.pose)
     self.postMessage({type:'sized'})
    }else if(data.action==='sample'){
     view.sample(data.seconds)

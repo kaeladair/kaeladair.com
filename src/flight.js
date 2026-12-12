@@ -51,10 +51,13 @@ void main(){
 const maskFragment=`
 void main(){ gl_FragColor=vec4(0.); }
 `
+export function depthMaterial(){
+ return new ShaderMaterial({side:DoubleSide,vertexShader:maskVertex,fragmentShader:maskFragment,colorWrite:false})
+}
 // A sampled light field. A depth test in each projector keeps a surface
 // from picking up the light assigned to a nearer wall, leaf or baluster.
 export function projectors(renderer,geometry,photographs,lite=false,rail){
- const material=new ShaderMaterial({side:DoubleSide,vertexShader:maskVertex,fragmentShader:maskFragment,colorWrite:false})
+ const material=depthMaterial()
  const caster=new Mesh(geometry,[material])
  const refs=[null,null]
  const dummies=new Scene()
@@ -81,7 +84,7 @@ export function projectors(renderer,geometry,photographs,lite=false,rail){
    if(shots.length===1){
     const light=textureFor(img,true)
     renderer.initTexture(light)
-    return {matrix:viewMatrix(cam),tex:light,occlusion:null,target:null,nf:[cam.near,cam.far]}
+    return {camera:cam,matrix:viewMatrix(cam),tex:light,occlusion:null,target:null,nf:[cam.near,cam.far]}
    }
    const [wt,ht]=projectorSize(phone,i,r)
    const w=lite?Math.round(wt*.81):wt,h=lite?Math.round(ht*.81):ht
@@ -92,7 +95,7 @@ export function projectors(renderer,geometry,photographs,lite=false,rail){
    renderer.render(dummies,cam)
    const light=textureFor(img,i===0)
    renderer.initTexture(light)
-   return {matrix:viewMatrix(cam),tex:light,occlusion:depth,target,nf:[cam.near,cam.far]}
+   return {camera:cam,matrix:viewMatrix(cam),tex:light,occlusion:depth,target,nf:[cam.near,cam.far]}
   })
   renderer.setRenderTarget(null);refs[+phone]=set
   return set
@@ -127,7 +130,7 @@ uniform sampler2D depth0;
 uniform sampler2D depth1;
 uniform vec2 range0,range1;
 uniform mat4 key0,key1;
-uniform float fraction,travel,phone;
+uniform float fraction,travel,phone,monitor;
 vec4 shine(vec3 q,mat4 projector,sampler2D radiant,sampler2D shadow,vec2 limits){
  vec4 a=projector*vec4(q,1.);
  vec2 uv=a.xy/a.w*.5+.5;
@@ -136,12 +139,27 @@ vec4 shine(vec3 q,mat4 projector,sampler2D radiant,sampler2D shadow,vec2 limits)
  float depth=texture2D(shadow,uv).r;
  float z=limits.x*limits.y/((1.-depth)*limits.y+depth*limits.x);
  float err=abs(a.w-z);
- float allowance=.005+.00395*max(0.,a.w);
+ float allowance=monitor>0. ? .0018+.003*max(0.,a.w) : .005+.00395*max(0.,a.w);
  float quality=1.-smoothstep(.63,2.23,err/allowance);
+ // A texture footprint touching a closer object can borrow a narrow
+ // bright rim. Prefer the other projector at those occluding edges.
+ if(monitor>0.&&quality>0.){
+  vec2 t=.85/vec2(textureSize(shadow,0));
+  float h=min(min(texture2D(shadow,uv+t).r,texture2D(shadow,uv-t).r),
+              min(texture2D(shadow,uv+vec2(t.x,-t.y)).r,texture2D(shadow,uv+vec2(-t.x,t.y)).r));
+  float adjacent=limits.x*limits.y/((1.-h)*limits.y+h*limits.x);
+  quality*=1.-.995*smoothstep(1.6,4.9,(a.w-adjacent)/allowance);
+ }
  return vec4(texture2D(radiant,vec2(uv.x,1.-uv.y),-.15).rgb,ok*quality);
 }
 vec3 exposure(vec3 pos,vec3 n,vec3 albedo){
- if(travel<.001){
+ // At the desk the eye and final projector coincide. Skip both depth
+ // lookups and preserve the full contrast of the printed legends.
+ if(monitor>=1.){
+  vec4 st=key1*vec4(pos,1.);
+  return texture2D(light1,vec2(.5)+vec2(.5,-.5)*st.xy/st.w,-.15).rgb;
+ }
+ if(travel<.001&&monitor<=0.){
   vec4 st=key0*vec4(pos,1.);
   return texture2D(light0,vec2(.5)+vec2(.5,-.5)*st.xy/st.w,-.15).rgb;
  }

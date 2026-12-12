@@ -31,7 +31,7 @@ float headlights(vec3 p,float t){
  return strip*exp(-.13*p.y*p.y)*(.9+.1*sin(.91*p.x+1.19*p.y));
 }
 vec3 slidingDoor(vec3 c,vec3 p,vec3 ray,float t){
- if(p.y<.005||travel>13.||ray.y<.001)return c;
+ if(cameraPosition.y>=-.069||p.y<.005||travel>13.||ray.y<.001)return c;
  vec3 glass=cameraPosition+ray*((-.069-cameraPosition.y)/ray.y);
  if(glass.x<.079||glass.x>1.523||glass.z<.106||glass.z>2.066)return c;
  float mu=1.-abs(ray.y);

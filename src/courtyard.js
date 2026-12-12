@@ -1,3 +1,4 @@
+import {screenSize} from './rail.js'
 import {wind} from './wind'
 import {district} from './district'
 import {railVisibility} from './railVisibility'
@@ -12,6 +13,8 @@ import {reflection,waterGLSL,waves} from './water'
 import {textureFor} from './flight'
 import {ambience} from './atmosphere'
 import {terminalGLSL,terminalCanvas} from './terminal'
+import {profileGLSL} from './profile.js'
+import {monitorTrack,profileTexture} from './monitor.js'
 import {steam} from './steam'
 import {projectors,projectedUniforms,projectorFrag,frameCamera,frameFit,viewMatrix,smooth} from './flight'
 import {lateTraffic,streetGLSL} from './traffic'
@@ -39,6 +42,8 @@ const frag=`
 varying vec3 undeformed;
 ${projectorFrag}
 uniform sampler2D crtMap;
+uniform sampler2D profileMap;
+uniform float profileSeconds;
 uniform sampler2D mirrorTex;
 uniform float time;
 uniform vec2 bakeSize;
@@ -47,6 +52,7 @@ varying float typeId;
 ${waves}
 ${waterGLSL}
 ${terminalGLSL}
+${profileGLSL}
 float hash(vec2 uv){
  vec3 x=fract(uv.xyx*.1031);x+=dot(x,x.yzx+33.33);return fract((x.x+x.y)*x.z);
 }
@@ -91,7 +97,8 @@ void main(){
   float side=.3+.7*abs(dot(n,vec3(.5,-.6,.61)));
   c=mix(light,vec3(.004,.007,.012)+min(light,.043)*.39+vec3(.009,.014,.019)*side,smoothstep(5.,9.,p.z));
  }else if(k==3){
-  c=mix(light,terminal(p,light,t,crtMap),1.-smoothstep(4.,22.,travel));
+  if(monitor<.86)c=mix(light,terminal(p,light,t,crtMap),1.-smoothstep(4.,22.,travel));
+  if(monitor>.65)c=mix(c,profile(p,light,profileSeconds,profileMap),smoothstep(.65,.86,monitor));
  }else if(k==4||k==5){
   float sun=abs(dot(n,normalize(vec3(.1,-.44,.83))));
   float sway=clamp(dot(wp-undeformed,vec3(3.5,-2.2,4.1)),-.047,.047);
@@ -139,8 +146,11 @@ export async function createCourtyard(canvas,geo,shots,source,initial,peaks){
  renderer.initTexture(pane)
  geo.computeBoundingSphere()
  const rail=await railVisibility(geo)
- const uniforms={...projectedUniforms,mirrorTex:{value:mirror.texture},crtMap:{value:crtMap},time,reflectionMatrix:{value:mirror.matrix},glassLight:{value:pane},bakeSize:{value:new Vector2()},screenHeight:{value:720}}
+ const uniforms={...projectedUniforms,mirrorTex:{value:mirror.texture},crtMap:{value:crtMap},time,reflectionMatrix:{value:mirror.matrix},glassLight:{value:pane},bakeSize:{value:new Vector2()},screenHeight:{value:720},
+  monitor:{value:0},profileMap:{value:null},profileSeconds:{value:-1}}
  const mat=new ShaderMaterial({uniforms,side:DoubleSide,vertexShader:vert,fragmentShader:frag})
+ // The compact indoor visibility mesh omits the distant albedo attribute.
+ mat.defaultAttributeValues.surface=[.26,.23,.2]
  const structure=new Mesh(geo,[mat]);structure.frustumCulled=false
  const vapour=steam(time)
  const city=initial.restOnly?null:basin(uniforms)
@@ -151,7 +161,7 @@ export async function createCourtyard(canvas,geo,shots,source,initial,peaks){
  scene.add(structure,vapour)
  if(city)scene.add(city)
  const sky=new Mesh(new SphereGeometry(1150,24,16),new ShaderMaterial({side:BackSide,depthWrite:false,uniforms,
-  vertexShader:`varying vec3 direction;void main(){direction=position;gl_Position=projectionMatrix*viewMatrix*vec4(position+cameraPosition,1.);}`,
+  vertexShader:`varying vec3 direction;void main(){direction=position;gl_Position=projectionMatrix*viewMatrix*vec4(position+cameraPosition,1.);gl_Position.z=min(gl_Position.z,gl_Position.w);}`,
   fragmentShader:`varying vec3 direction;uniform float travel,time;
    ${night}
    ${district}
@@ -165,17 +175,29 @@ export async function createCourtyard(canvas,geo,shots,source,initial,peaks){
  }))
  sky.renderOrder=-10;sky.frustumCulled=false
  scene.add(sky)
- let fit,screenHeight=720,rest
+ let fit,screenHeight=720,rest,track=null
+ function prepareMonitor(data,pictures,phone){
+  if(!fit||fit.phone!==!!phone)return false
+  if(!data?.ranges||pictures?.length!==8||pictures.some(img=>!img?.width||!img.height))throw Error('Incomplete monitor track')
+  if(!uniforms.profileMap.value)uniforms.profileMap.value=profileTexture(renderer)
+  track?.dispose()
+  track=null
+  track=monitorTrack(renderer,projected.prepare(!!phone)[0],data,pictures,!!phone)
+  return true
+ }
  function size(options){
-  const {width,height,dpr:devicePixelRatio}=options
-  const dpr=Math.min(Math.max(1,devicePixelRatio),Math.sqrt((lite?1550000:7070000)/(width*height)))
-  const w=Math.round(width*dpr),h=Math.round(height*dpr)
+  const {width,height}=options
+  const [w,h]=screenSize(options)
   screenHeight=h
   renderer.setSize(w,h,false)
   blur?.size(w,h,width,height)
   uniforms.bakeSize.value.set(w,h)
   const next=frameFit(width,height)
   if(!shots[+next.phone])return
+  if(track&&track.phone!==next.phone){
+   track.dispose()
+   track=null
+  }
   if(!rest||fit.phone!==next.phone){
    // Use the complete overscan frame for this lens, so this index buffer
    // remains valid when browser toolbars or a resize change the crop.
@@ -193,11 +215,19 @@ export async function createCourtyard(canvas,geo,shots,source,initial,peaks){
  function draw(seconds,d=0,travel=null){
   time.value=seconds
   const {a,phone,film}=fit
-  frameCamera(camera,d,phone,a,film)
-  if(travel?.drift)aim(camera,travel.drift,d)
-  structure.geometry=d===0?rest:rail.moving(d,phone)
-  mirror.update(camera,d)
-  projected.update(d,phone,uniforms)
+  const u=d===0&&track&&travel?.monitor>0?Math.min(1,travel.monitor):0
+  if(u){
+   structure.geometry=track.draw(camera,uniforms,a,u,travel.profileSeconds??-1)
+   // The last visible pool vertices leave the frame before key one.
+   if(u<.125)mirror.update(camera,u)
+  }else{
+   uniforms.monitor.value=0
+   frameCamera(camera,d,phone,a,film)
+   if(travel?.drift)aim(camera,travel.drift,d)
+   structure.geometry=d===0?rest:rail.moving(d,phone)
+   mirror.update(camera,d)
+   projected.update(d,phone,uniforms)
+  }
   uniforms.screenHeight.value=Math.min(screenHeight,1160)
   if(city)city.visible=d>3.4
   vehicles?.update(seconds,d)
@@ -208,10 +238,10 @@ export async function createCourtyard(canvas,geo,shots,source,initial,peaks){
  }
  size(initial)
  if(initial.restOnly&&fit)draw(0)
- if(!fit||initial.restOnly)return {draw,size,renderer,scene,camera,structure}
+ if(!fit||initial.restOnly)return {draw,size,renderer,scene,camera,structure,prepareMonitor}
  draw(0)
  const middle={x:initial.width/2,y:initial.height/2}
  draw(0,60,{motion:.04,zoom:13,mark:middle,rect:{left:0,top:0,width:initial.width,height:initial.height}})
  draw(0)
- return {draw,size,renderer,scene,camera,structure}
+ return {draw,size,renderer,scene,camera,structure,prepareMonitor}
 }
