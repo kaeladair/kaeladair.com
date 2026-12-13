@@ -27,9 +27,40 @@ export async function assemble(bytes,phone){
  return {positions,indices,kinds,phone,ranges:Array(4).fill([0,indices.length])}
 }
 
-if(offThread&&typeof self!=='undefined')self.onmessage=async({data})=>{
+// Some mobile WebKit versions convert an entire ImageBitmap to RGBA on
+// the calling thread in texImage2D. Do the conversion here in short strips.
+// Limit the scratch canvas to ~4 MB, even for a wide landscape atlas.
+async function pixels(blob){
+ const src=await createImageBitmap(blob,{premultiplyAlpha:'none',colorSpaceConversion:'none'})
+ const {width,height}=src
+ let tile
  try{
-  const mesh=await assemble(data.bytes,data.phone)
-  self.postMessage(mesh,[mesh.positions.buffer,mesh.indices.buffer,mesh.kinds.buffer])
- }catch{self.postMessage(null)}
+  const rows=Math.min(height,Math.max(1,Math.floor(1048576/width)))
+  tile=new OffscreenCanvas(width,rows)
+  const ctx=tile.getContext('2d',{willReadFrequently:true})
+  if(!ctx)throw Error('Image conversion unavailable')
+  const rgba=new Uint8Array(width*height*4)
+  ctx.globalCompositeOperation='copy'
+  for(let y=0;y<height;y+=rows){
+   const n=Math.min(rows,height-y)
+   ctx.drawImage(src,0,y,width,n,0,0,width,n)
+   rgba.set(ctx.getImageData(0,0,width,n).data,y*width*4)
+  }
+  return {width,height,rgba}
+ }finally{
+  src.close?.()
+  if(tile)tile.width=tile.height=0
+ }
+}
+if(offThread&&typeof self!=='undefined')self.onmessage=async({data,ports})=>{
+ const reply=ports?.[0]||self
+ try{
+  if(data.blob){
+   const frame=await pixels(data.blob)
+   reply.postMessage(frame,[frame.rgba.buffer])
+  }else{
+   const mesh=await assemble(data.bytes,data.phone)
+   reply.postMessage(mesh,[mesh.positions.buffer,mesh.indices.buffer,mesh.kinds.buffer])
+  }
+ }catch{reply.postMessage(null)}
 }

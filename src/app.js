@@ -380,7 +380,7 @@ async function lightDetail(){
   while(queue.length&&current()){
    const i=queue.shift()
    let img
-   try{img=await exposure(keys[+phone][i])}catch{continue}
+   try{img=await exposure(keys[+phone][i],'low',mobile)}catch{continue}
    try{
     if(!current())return
     // Queue the wait as well as the upload. Otherwise every outstanding

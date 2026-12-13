@@ -18,14 +18,60 @@ function decoded(el){
  })
 }
 const webp=path=>path.startsWith('./')?path:'data:image/webp;base64,'+path
-export async function exposure(path,priority='low'){
+// A message port belongs to one decode, so replies may arrive out of order.
+// Share a worker for the short loading burst and release it after the last job.
+let lab,retire,unavailable=false
+const pending=new Set()
+function sourceURL(){
+ const code=document.getElementById('approach').textContent
+ return URL.createObjectURL(new Blob([code],{type:'text/javascript'}))
+}
+function halt(){
+ lab?.terminate();lab=null
+ for(const done of pending)done(null)
+}
+function processAsset(data){
+ if(unavailable||!globalThis.Worker||!globalThis.MessageChannel)return null
+ clearTimeout(retire)
+ if(!lab){
+  const source=sourceURL()
+  try{
+   lab=new Worker(source,{name:'Balcony'})
+   lab.onerror=lab.onmessageerror=()=>{unavailable=true;halt()}
+  }catch{unavailable=true;return null}
+  finally{URL.revokeObjectURL(source)}
+ }
+ return new Promise(resolve=>{
+  const {port1,port2}=new MessageChannel()
+  const done=result=>{
+   clearTimeout(timer)
+   port1.close()
+   pending.delete(done)
+   if(lab&&!pending.size)retire=setTimeout(halt,1800)
+   resolve(result)
+  }
+  const timer=setTimeout(()=>done(null),4000)
+  pending.add(done)
+  port1.onmessage=e=>done(e.data)
+  port1.onmessageerror=()=>done(null)
+  try{lab.postMessage(data,[port2])}catch{done(null)}
+ })
+}
+export async function exposure(path,priority='low',mobile=false){
  // A DOM image can be "loaded" while its WebP still awaits decoding.
  // Decode off the animation path, then keep only the GPU texture.
  const url=webp(path)
  if(globalThis.createImageBitmap){
   try{
    const r=await fetch(url,{priority})
-   if(r.ok)return await createImageBitmap(await r.blob(),{premultiplyAlpha:'none',colorSpaceConversion:'none'})
+   if(r.ok){
+    const blob=await r.blob()
+    if(mobile&&globalThis.OffscreenCanvas){
+     const raw=await processAsset({blob})
+     if(raw)return raw
+    }
+    return await createImageBitmap(blob,{premultiplyAlpha:'none',colorSpaceConversion:'none'})
+   }
   }catch{}
  }
  const el=new Image()
@@ -37,30 +83,18 @@ async function approachModel(url,phone){
  const request=await fetch(url.startsWith('./')?url:'data:application/octet-stream;base64,'+url,{priority:'high'})
  if(!request.ok)throw Error('No travel geometry')
  const bytes=await request.arrayBuffer()
- const code=document.getElementById('approach').textContent
- const source=URL.createObjectURL(new Blob([code],{type:'text/javascript'}))
- let worker
+ // The compressed bytes remain available if a worker lacks gzip support.
+ const mesh=await processAsset({bytes,phone})
+ if(mesh)return mesh
+ const source=sourceURL()
  try{
-  if(typeof Worker!=='undefined'){
-   try{
-    worker=new Worker(source,{name:'Balcony'})
-    // Keep a copy of the small compressed mesh for older WebKit workers
-    // that cannot create a gzip stream. Transfer all large arrays back.
-    const mesh=await new Promise((resolve,reject)=>{
-     worker.onmessage=e=>resolve(e.data)
-     worker.onerror=worker.onmessageerror=reject
-     worker.postMessage({bytes,phone})
-    })
-    if(mesh)return mesh
-   }catch{}
-  }
   if(!window.Approach)await new Promise((resolve,reject)=>{
    const tag=document.createElement('script')
    tag.src=source;tag.onload=resolve;tag.onerror=reject
    document.head.append(tag)
   })
   return window.Approach.assemble(bytes,phone)
- }finally{worker?.terminate();URL.revokeObjectURL(source)}
+ }finally{URL.revokeObjectURL(source)}
 }
 function program(gl,v,f,queue){
  const p=gl.createProgram()
@@ -100,7 +134,8 @@ function texture(gl,source,w,h){
  gl.texParameteri(t,gl.TEXTURE_MAG_FILTER,gl.LINEAR)
  gl.texParameteri(t,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE)
  gl.texParameteri(t,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE)
- if(source)gl.texImage2D(t,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,source)
+ if(source?.rgba)gl.texImage2D(t,0,gl.RGBA,source.width,source.height,0,gl.RGBA,gl.UNSIGNED_BYTE,source.rgba)
+ else if(source)gl.texImage2D(t,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,source)
  else gl.texStorage2D(t,1,gl.RGBA8,w,h)
  return obj
 }
@@ -124,7 +159,7 @@ function target(gl,w,h){
 export async function travelRenderer(canvas,files,city,config,onSkyline){
  function fetchSet(phone){
   const [sheet,geometry,rest]=files[+phone]
-  const data=Promise.all([exposure(sheet,'high'),approachModel(geometry,phone),exposure(rest,'high')])
+  const data=Promise.all([exposure(sheet,'high',config.lite),approachModel(geometry,phone),exposure(rest,'high',config.lite)])
   let timer
   const limit=new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Travel assets unavailable')),12000)})
   return Promise.race([data,limit]).finally(()=>clearTimeout(timer))

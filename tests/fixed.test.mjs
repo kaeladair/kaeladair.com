@@ -120,6 +120,40 @@ test('both settled frames and the mirror retain identical draw order and attribu
  assert.equal(small.mirror().index.count,config.mirror*3)
  samePass(full.mirror(),small.mirror())
 })
+test('the mobile texture worker transfers complete strips, including the last partial row',async()=>{
+ const code=page.match(/<script id="approach" type="text\/plain">([\s\S]+?)<\/script>/)[1]
+ const width=1908,height=1355,strip=Math.floor(1048576/width)
+ let closed=0,result
+ const rows=[]
+ const self={}
+ const port={postMessage:(payload,buffers)=>{result=structuredClone(payload,{transfer:buffers})}}
+ class Canvas {
+  constructor(w,h){assert.equal(w,width);assert.equal(h,strip)}
+  getContext(){
+   return {
+    drawImage(src,x,y,w,h){rows.push([y,h]);assert.equal(w,width)},
+    getImageData(x,y,w,h){
+     const a=new Uint8ClampedArray(w*h*4)
+     a.fill(rows.length)
+     return {data:a}
+    }
+   }
+  }
+ }
+ const globals={self,OffscreenCanvas:Canvas,createImageBitmap:async()=>({width,height,close:()=>closed++})}
+ runInNewContext(code,globals)
+ const message={data:{blob:new Blob()},ports:[port]}
+ await self.onmessage(message)
+ assert.deepEqual(rows,[[0,strip],[strip,strip],[2*strip,height-2*strip]])
+ assert.equal(result.rgba.length,width*height*4)
+ for(let y=0;y<height;y++)assert.equal(result.rgba[y*width*4],1+Math.floor(y/strip))
+ assert.equal(result.rgba.at(-1),3)
+ globals.OffscreenCanvas=undefined
+ await self.onmessage(message)
+ assert.equal(result,null)
+ assert.equal(closed,2)
+})
+
 // Use the actual inline worker with a pre-expanded response. Compare its
 // transferable arrays with the module reading the compressed network bytes.
 async function checkApproachWorker(phone,k){
