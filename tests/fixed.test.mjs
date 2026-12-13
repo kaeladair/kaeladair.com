@@ -7,7 +7,7 @@ import {railVisibility} from '../src/railVisibility.js'
 import {config} from '../src/railData.js'
 import {monitorMesh} from '../src/monitor_masks.js'
 import {precisionMesh} from '../src/precision_masks.js'
-import {screenSize,openingPace,findFrame} from '../src/rail.js'
+import {screenSize,openingPace,findFrame,travelPhase} from '../src/rail.js'
 import {assemble} from '../src/approach.js'
 import {runInNewContext} from 'node:vm'
 
@@ -24,8 +24,8 @@ test('slow assets preserve the complete route, with no catch-up or camera revers
    assert.ok(next+1e-12>=t&&next-t<=dt/2020+1e-12)
    if(!ready)assert.equal(pace,1)
    if(waiting)for(const phone of [true,false]){
-    const pose=findFrame(next,phone)
-    assert.ok(sky?pose.d>673:pose.zoom<2.18)
+    const pose=findFrame(travelPhase(next),phone)
+    assert.ok(sky?pose.d>2260:pose.zoom<2.18)
    }
    t=next
   }
@@ -214,4 +214,48 @@ test('fixed camera, single-screen controls and identical approach and rest resol
   assert.ok(w>=width&&h>=height)
   assert.ok(Math.abs(w/h-width/height)<.002)
  }
+})
+
+test('the log zoom has one peak speed and the camera never reverses on either crop',()=>{
+ for(const portrait of [false,true]){
+  let previous=0,rate=0,slowing=false
+  for(let i=1;i<=1024;i++){
+   const t=travelPhase(i/1024)
+   const zoom=Math.log(findFrame(t,portrait).zoom)
+   const speed=zoom-previous
+   assert.ok(speed>0)
+   if(speed<rate-1e-10)slowing=true
+   if(slowing)assert.ok(speed<=rate+1e-10)
+   rate=speed
+   previous=zoom
+  }
+  assert.ok(slowing)
+ }
+ assert.equal(travelPhase(0),0)
+ assert.equal(travelPhase(1),1)
+})
+test('both lenses share the same blocks, lamps and uncluttered central courtyard',async()=>{
+ const {parcels}=await import('../src/parcels.js')
+ const generate=()=>{
+  const iter=parcels()
+  for(;;){const step=iter.next();if(step.done)return step.value}
+ }
+ const [roofs,lights]=generate()
+ assert.deepEqual(generate(),[roofs,lights])
+ for(const data of [roofs,lights]){
+  assert.equal(data.length%8,0)
+  assert.ok(data.every(Number.isFinite))
+ }
+ assert.ok(roofs.length>8000&&lights.length>8000)
+ for(let i=0;i<roofs.length;i+=8){
+  assert.ok(roofs[i+2]>0&&roofs[i+3]>0&&roofs[i+4]>0)
+  assert.ok(Math.abs(roofs[i]+2)-roofs[i+2]/2>=34||Math.abs(roofs[i+1]-11)-roofs[i+3]/2>=40)
+ }
+ let near=0
+ for(let i=0;i<lights.length;i+=8){
+  if(Math.abs(lights[i+2]-7.48)>.001)continue
+  near++
+  assert.ok(Math.abs(Math.abs(lights[i+1]-11)-40+4.44)<.001||Math.abs(Math.abs(lights[i+1]-11)-40-4.44)<.001)
+ }
+ assert.ok(near>20)
 })

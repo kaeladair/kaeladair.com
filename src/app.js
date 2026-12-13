@@ -2,7 +2,7 @@ import {profileText} from './profile'
 import {monitorCamera,glass} from './monitorCamera'
 import {connect,settings} from './bridge'
 import {clamp,smooth,frameFit,findFrame,entry,door} from './rail'
-import {framing,openingPace} from './rail'
+import {framing,openingPace,screenSize,travelPhase} from './rail'
 import {travelRenderer,exposure} from './dolly'
 const get=id=>document.getElementById(id)
 const room=get('room'),enter=get('mark'),exit=get('exitRoom'),scene=get('scene'),bake=get('transport')
@@ -162,6 +162,16 @@ function center(){
  scene.style.transform=previous
  scene.style.transformOrigin=mark.x+'px '+mark.y+'px'
 }
+// Keep the registered travel frame on screen until the matching WebGL
+// frame has actually cleared its GPU fence. A slow resize may supersede a
+// queued draw, so a normal idle draw can complete the same handoff.
+function showRoom(){
+ const active=view
+ if(room.dataset.shot!=='dolly'){active.draw(...here());return}
+ active.draw(...here(),()=>{
+  if(active===view&&target&&at===1&&!traveling&&room.dataset.shot==='dolly')shot('court')
+ })
+}
 function hold(){
  cancelAnimationFrame(frame)
  last=performance.now()
@@ -170,18 +180,30 @@ function hold(){
   if(document.hidden||traveling||!target||!view)return
   if(!last||now-last>=31){
    elapsed+=last?Math.min(.08,.001*(now-last)):0;last=now
-   view.draw(...here())
+   showRoom()
   }
   frame=requestAnimationFrame(run)
  }
  frame=requestAnimationFrame(run)
 }
 function shot(mode){
- if(room.dataset.shot!==mode)room.dataset.shot=mode
+ if(room.dataset.shot!==mode){
+  room.dataset.shot=mode
+  if(mode!=='detail'&&!traveling&&deferredResize)requestResize()
+ }
 }
 function expose(){
  if(room.dataset.shot==='paper'&&focusDesk)return
  const settleDetail=traveller&&room.dataset.shot==='dolly'&&!reduced.matches
+ if(settleDetail&&!progress&&matched===undefined)elapsed=0
+ if(settleDetail&&matched!==undefined&&matched===traveller.referenceTime()&&!progress){
+  // Start the simulation on the same instant used by the moving projector.
+  elapsed=matched
+  matched=undefined
+  showRoom()
+  return
+ }
+ matched=undefined
  view.draw(...here())
  shot(settleDetail?'detail':'court')
 }
@@ -201,9 +223,10 @@ function paint(t){
  }
 }
 function renderPose(t){
+ t=travelPhase(t)
  const {zoom,city,d}=findFrame(t,narrow())
  const drift=framing(mark,innerWidth,innerHeight,t)
- const camera=traveller||(d>=673&&skyTrack)
+ const camera=traveller||(d>=2260&&skyTrack)
  const covered=camera?zoom>=overlap:!city&&view&&!view.config.restOnly
  if(!covered){
   if(!pendingFlight&&!city&&(!view||view.config.restOnly)){settle(target);return}
@@ -218,6 +241,10 @@ function renderPose(t){
  room.style.opacity=crossing?String(smooth((zoom-overlap)/(entry-overlap))):''
  const pose={zoom,d,rect,mark,drift,time:elapsed}
  if(camera){
+  const epoch=camera.referenceTime?.()
+  // Both full-film arrival exposures record t=0, including the water.
+  if(camera.referenceTime)pose.time=(epoch??0)+(1-t)*phase
+  if(t===1)matched=epoch
   camera.draw(pose)
   shot('dolly')
  }else{
@@ -231,7 +258,7 @@ function renderPose(t){
   scene.style.transform=''
  }
 }
-function settle(inside,focus=true){
+function settle(inside,focus=true,painted=false){
  cancelAnimationFrame(frame)
  at=+inside;target=inside
  scene.style.transform=''
@@ -251,7 +278,7 @@ function settle(inside,focus=true){
    if(!saving()||focusDesk)view.warm()
    expose()
   }else if(!focusDesk||room.dataset.shot!=='paper'){
-   if(traveller){center();paint(1)}
+   if(traveller){if(!painted){center();paint(1)}}
    else{shot('still');still()}
   }
   controls()
@@ -259,9 +286,13 @@ function settle(inside,focus=true){
   else hold()
  }
  tidy()
+ if(deferredResize)requestResize()
  if(pendingDetail||pendingLight||(!focusDesk&&view&&traveller&&!room.dataset.illumination))requestAnimationFrame(flushPending)
  if(focus&&document.hasFocus())(inside?exit:enter).focus({preventScroll:true,focusVisible:false})
 }
+// Anchor both directions at the captured courtyard time. Keep the same
+// phase when a visitor reverses the move in the middle of the rail.
+let phase=-2.02,matched
 function ride(){
  cancelAnimationFrame(frame)
  const destination=target
@@ -273,6 +304,8 @@ function ride(){
  room.hidden=false
  window.inRoom=true
  const duration=destination?2020:1640
+ if(at===0||at===1)phase=(destination?-1:1)*duration*.001
+ matched=undefined
  let prev=performance.now()
  const started=prev,deltas=[]
  // Keep touch displays within the GPU budget even on ProMotion screens.
@@ -293,12 +326,12 @@ function ride(){
   at=clamp(at+(destination?1:-1)*dt*pace/duration)
   // Resume independent grass, aircraft and light canvases once the
   // moving WebGL streets have left the frame. Their pose is continuous.
-  if(!destination&&at<.188&&window.inRoom){window.inRoom=false;window.dispatchEvent(new Event('journey'))}
+  if(!destination&&travelPhase(at)<.188&&window.inRoom){window.inRoom=false;window.dispatchEvent(new Event('journey'))}
   paint(at)
   if(!traveling)return
   if(at!==+target)frame=requestAnimationFrame(step)
   else{
-   settle(destination)
+   settle(destination,true,true)
    if(__TEST__&&measure){
     deltas.sort((a,b)=>a-b)
     report.textContent=readyTime+' · '+Math.round(prev-started)+' ms · '+deltas.length+' frames · p95 '+Math.round(deltas[Math.floor(deltas.length*.95)])+' · max '+Math.round(deltas.at(-1))
@@ -318,7 +351,7 @@ function unavailable(error){
  room.dataset.renderer=traveller?'dolly':'still'
  if(!traveling&&target)settle(true,false)
 }
-let pendingDetail,pendingLight
+let pendingDetail,pendingLight,pendingSeconds
 function flushPending(){
  if(traveling||!traveller)return
  if(pendingDetail&&traveller.isPhone()===pendingDetail.phone){
@@ -326,7 +359,7 @@ function flushPending(){
   requestAnimationFrame(flushPending)
  }else if(pendingLight){
   const light=pendingLight;pendingLight=null
-  useLight(light)
+  useLight(light,pendingSeconds)
  }else if(!focusDesk&&view&&!room.dataset.illumination)view.sample(elapsed)
 }
 function prepareDetail(mesh){
@@ -334,7 +367,7 @@ function prepareDetail(mesh){
  if(!traveller||traveller.isPhone()!==mesh.phone)return
  // Geometry is transferred by the same worker as the stationary scene.
  // Never allocate another graphics pipeline in the middle of the approach.
- if(traveling&&(!target||at>.393))return
+ if(traveling&&(!target||travelPhase(at)>.29))return
  pendingDetail=null
  try{
   traveller.detail(mesh)
@@ -346,16 +379,19 @@ function prepareDetail(mesh){
   if(__TEST__)console.warn('Detailed lighting',String(e).slice(0,560))
  }
 }
-function useLight(img){
+function useLight(img,seconds=0){
  pendingLight?.close?.()
  pendingLight=null
- if(traveling&&(!target||at>.414)){
-  pendingLight=img
+ // A fresh frame may replace its predecessor before the first Home draw.
+ // Once movement starts, hold any late result for the next journey.
+ const launch=!target&&at===1&&seconds===requestedTime
+ if(traveling&&!launch&&(!target||travelPhase(at)>.294)){
+  pendingLight=img;pendingSeconds=seconds
   return
  }
  try{
   if(!traveller)return
-  if(traveller.project(img)){
+  if(traveller.project(img,seconds)){
    room.dataset.illumination='live'
    if(__TEST__&&study!==null&&at<1){center();paint(at)}
   }
@@ -373,7 +409,7 @@ let revision=0
 async function lightDetail(){
  const active=++revision,phone=narrow()
  if(!traveller||saving()||(__TEST__&&options.has('cold')))return
- const queue=[1,2,3,5,4,6,7,8,9,10,11,12],mobile=settings().lite
+ const queue=[1,2,3,5,4,6,7,8,9,10,11,12,17,16,15,14,13],mobile=settings().lite
  let turn=Promise.resolve()
  const current=()=>active===revision&&traveller&&phone===narrow()
  const work=async()=>{
@@ -388,7 +424,7 @@ async function lightDetail(){
     const wait=async()=>{
      do{
       await new Promise(requestAnimationFrame)
-      if(!traveling||target&&at<=.393||!current())return
+      if(!traveling||target&&travelPhase(at)<=.29||!current())return
       await new Promise(resolve=>{
        const resume=()=>{if(!traveling){removeEventListener('journey',resume);resolve()}}
        addEventListener('journey',resume)
@@ -410,8 +446,8 @@ function load(){
  if(!capable||reduced.matches||(__TEST__&&options.has('cold')))return
  if(!loading)loading=(async()=>{
   const start=__TEST__?performance.now():0
-  view=await connect({keys,desk,onComputer,masks:route.map(entry=>entry[3]),onDetail:prepareDetail,onLight:useLight,onResize:()=>{if(!traveling&&target&&room.dataset.shot!=='paper'){view?.draw(...here());controls()}},onLost:unavailable,restOnly:!!traveller||pendingFlight||settings().lite})
-  if(view.config.width!==innerWidth||view.config.height!==innerHeight)view.size()
+  view=await connect({keys,desk,onComputer,masks:route.map(entry=>entry[3]),onDetail:prepareDetail,onLight:useLight,onResize:()=>{if(!traveling&&target&&room.dataset.shot!=='paper')controls()},onLost:unavailable,restOnly:!!traveller||pendingFlight||settings().lite})
+  if(view.config.width!==innerWidth||view.config.height!==innerHeight)view.size(here())
   if(target&&(!saving()||focusDesk)){
    if(traveling)view.preload()
    else view.warm()
@@ -424,7 +460,22 @@ function load(){
  })().catch(unavailable)
  return loading
 }
+// Use pointer intent to refresh water, steam and plant positions before
+// Home. History and keyboard activation can request the worker in parallel.
+// This never waits for a sample and never changes the pace of the move.
+let requestedTime,lastPreview=-Infinity
+function previewHome(){
+ if(!target||at!==1||traveling||!view||!traveller||progress||focusDesk||
+    reduced.matches||room.dataset.shot!=='court')return
+ const now=performance.now()
+ if(now-lastPreview<180)return
+ lastPreview=now
+ requestedTime=elapsed
+ view.sample(requestedTime)
+}
+exit.addEventListener('pointerdown',previewHome,{passive:true})
 function go(entering,immediate=false){
+ if(!entering&&view?.thread==='worker')previewHome()
  target=entering
  enter.setAttribute('aria-expanded',String(entering))
  room.setAttribute('aria-hidden',String(!entering))
@@ -465,18 +516,22 @@ function historyChanged(){
 }
 addEventListener('popstate',historyChanged)
 addEventListener('hashchange',historyChanged)
-document.addEventListener('visibilitychange',()=>{
- if(document.hidden){cancelAnimationFrame(frame);return}
+// Browsers can report a single restoration via both visibility and pageshow.
+let suspended=document.hidden
+function pauseView(){
+ suspended=true
+ cancelAnimationFrame(frame)
+}
+function resumeView(){
+ if(!suspended||document.hidden)return
+ suspended=false
  if(initialized)requestResize()
  if(traveling)ride()
  else if(at===1&&target)settle(true,false)
-})
-addEventListener('pageshow',event=>{
- if(event.persisted&&!document.hidden){
-  if(traveling)ride()
-  else if(target)settle(true,false)
- }
-})
+}
+document.addEventListener('visibilitychange',()=>document.hidden?pauseView():resumeView())
+addEventListener('pagehide',pauseView)
+addEventListener('pageshow',event=>{if(event.persisted)resumeView()})
 reduced.addEventListener('change',()=>{
  if(traveling)settle(target)
  else if(focusDesk||progress)inspect()
@@ -484,17 +539,41 @@ reduced.addEventListener('change',()=>{
  if(!reduced.matches&&!traveller)prepare()
 })
 let resizing=0,settleSize=0,resizeToken=0,lens
-async function resize(){
+let layout=settings(),deferredResize=false,refitted=false
+async function resize(afterFade=false){
  if(!initialized||document.hidden||innerWidth<2||innerHeight<2)return
- const version=++resizeToken
+ const next=settings()
+ deferredResize=false
  const change=lens!==undefined&&lens!==narrow()
+ if(!change&&layout.width===next.width&&layout.height===next.height&&layout.dpr===next.dpr&&layout.lite===next.lite){
+  if(refitted)traveller?.fit(next.width,next.height)
+  refitted=false
+  return
+ }
+ // fit() already follows the toolbar in CSS pixels. Avoid clearing the
+ // visible travel canvas or reallocating GPU targets until the shot ends.
+ const fading=target&&room.dataset.shot==='detail'&&!afterFade
+ const awaitingFrame=target&&view&&room.dataset.shot==='dolly'
+ if(!change&&traveller&&traveller.isPhone()===narrow()&&(traveling||fading||awaitingFrame)){
+  deferredResize=true
+  // Only the CSS fade can lack its completion event. The visible dolly
+  // stays intact until the submitted room frame replaces it.
+  if(!traveling&&fading)settleSize=setTimeout(()=>resize(true),400)
+  return
+ }
+ const version=++resizeToken
+ refitted=false
+ layout=next
  lens=narrow()
+ const [w,h]=screenSize(next)
+ if(change||traveller&&(track.width!==w||track.height!==h)){
+  pendingLight?.close?.();pendingLight=null
+  delete room.dataset.illumination
+ }
  if(change){
   revision++
   delete room.dataset.detail
   delete room.dataset.computer
-  pendingLight?.close?.();pendingLight=null
-  delete room.dataset.illumination
   delete room.dataset.lighting
   readyLens=null
  }
@@ -513,7 +592,7 @@ async function resize(){
  }
  if(traveller){
   const swap=traveller.isPhone()!==lens
-  try{await traveller.size(settings())}
+  try{await traveller.size(next)}
   catch{if(version===resizeToken){traveller=null;if(traveling)settle(target,false)}}
   if(version!==resizeToken)return
   if(swap&&traveller){
@@ -522,7 +601,7 @@ async function resize(){
    if(!focusDesk&&!traveling)view?.sample(elapsed)
   }
  }
- if(traveling){center();return}
+ if(traveling){center();if(traveller)paint(at);return}
  if(__TEST__&&study!==null&&at<1){center();paint(at)}
  else if(at===1&&!view)settle(true,false)
 }
@@ -532,6 +611,7 @@ function requestResize(){
  resizing=requestAnimationFrame(()=>{
   const wideChange=traveller&&traveller.isPhone()!==narrow()
   if(traveling&&!wideChange){
+   refitted=true
    traveller?.fit(innerWidth,innerHeight)
    center()
   }
@@ -552,7 +632,9 @@ async function prepare(){
  try{
   if(pendingFlight){
    traveller=await travelRenderer(track,route,get('city'),settings(),camera=>{skyTrack=camera})
-   if(traveller.config.width!==innerWidth||traveller.config.height!==innerHeight)await traveller.size(settings())
+   const initial=settings()
+   if(traveller.config.width!==initial.width||traveller.config.height!==initial.height||traveller.config.dpr!==initial.dpr)await traveller.size(initial)
+   if(!initialized){layout=initial;lens=traveller.isPhone()}
    center()
    // Prime both shaders on the unshown canvas, including depth on the near keys.
    if(!traveling){

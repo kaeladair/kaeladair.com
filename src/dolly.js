@@ -188,26 +188,29 @@ export async function travelRenderer(canvas,files,city,config,onSkyline){
  queue.length=0
  const plate=texture(gl,sky)
  sky.close?.()
- let live
+ let live,preview
  const rayFrame=new Float32Array(16),projector=new Float32Array(16)
  const origin=[0,0],scale=[0,0]
  let referenceRays,ground
- let width,height,panel,tiles,portrait,active,sheetWidth,improved
+ let width,height,panel,tiles,portrait,active,sheetWidth,improved,atlas
  function full(img,ready=false){
   return {image:texture(gl,img),box:[0,0,1,1],ready}
  }
  function upload(mobile,[sheet,shell,rest]){
   if(tiles){
    if(live)gl.deleteTexture(live.tex);live=null
-   for(const t of new Set(tiles.map(k=>k.image)))gl.deleteTexture(t)
+   for(const t of new Set([atlas,...tiles.map(k=>k.image)]))gl.deleteTexture(t)
   }
   sheetWidth=sheet.width;improved=0
-  const image=texture(gl,sheet),dx=1/sheetWidth,dy=1/sheet.height
+  const image=atlas=texture(gl,sheet),dx=1/sheetWidth,dy=1/sheet.height
   tiles=distances.map((_,i)=>{
    if(!i)return full(rest)
    const {x,y,w,h}=filmGate(i,mobile,sheetWidth)
    return {image,box:[x*dx,y*dy,w*dx,h*dy]}
   })
+  // The first exposure was captured in the same renderer as the room,
+  // with the complete film gate. Reuse this texture until the live handoff.
+  preview={tex:tiles[0].image,x:1,y:1}
   geometry.setup(shell)
   portrait=mobile
  }
@@ -258,27 +261,17 @@ export async function travelRenderer(canvas,files,city,config,onSkyline){
   tiles[i]=full(img,true)
   improved++
  }
- // With all twelve near exposures installed, only the final row of the
- // startup atlas is sampled. Retain its original bytes, entirely on GPU.
+ // When all exposures have replaced their cells there is no need to
+ // copy or retain the wide row. A partial set keeps the original atlas.
  function compact(){
-  if(improved!==12||tiles[13].ready)return
-  improved=0
-  const {y,h}=filmGate(13,portrait,sheetWidth)
-  const old=tiles[13].image,F=gl.READ_FRAMEBUFFER,T=gl.TEXTURE_2D
-  const fb=gl.createFramebuffer()
-  gl.bindFramebuffer(F,fb)
-  gl.framebufferTexture2D(F,gl.COLOR_ATTACHMENT0,T,old,0)
-  const image=texture(gl,null,sheetWidth,h)
-  gl.copyTexSubImage2D(T,0,0,0,0,y,sheetWidth,h)
-  gl.deleteFramebuffer(fb)
-  for(const k of tiles)if(k.image===old){
-   k.image=image;k.box[1]=0;k.box[3]=1
+  if(atlas&&improved===tiles.length-1){
+   gl.deleteTexture(atlas)
+   atlas=null
   }
-  gl.deleteTexture(old)
  }
  // This texture comes from the same live WebGL scene that stays on screen.
  // Preserve its actual film crop, including on an asymmetric portrait lens.
- function project(img){
+ function project(img,seconds=0){
   if(img.width!==canvas.width||img.height!==canvas.height)return false
   const {a,phone,film}=frameFit(width,height)
   const tex=live?.tex||texture(gl,img)
@@ -286,7 +279,7 @@ export async function travelRenderer(canvas,files,city,config,onSkyline){
    gl.bindTexture(gl.TEXTURE_2D,tex)
    gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,gl.RGBA,gl.UNSIGNED_BYTE,img)
   }
-  live={tex,x:1/film,y:a/(film*(phone?1800/3900:4/3))}
+  live={tex,seconds,x:1/film,y:a/(film*(phone?1800/3900:4/3))}
   return true
  }
  function draw({d,zoom,mark,rect,drift,time=0}){
@@ -298,9 +291,9 @@ export async function travelRenderer(canvas,files,city,config,onSkyline){
   while(i<distances.length-2&&distances[i+1]<d)i++
   const a=distances[i],b=distances[i+1]
   const t=clamp((d-a)/(b-a))
-  if(d<340.){
+  if(d<2260.){
    gl.enable(gl.DEPTH_TEST)
-   geometry.draw(panel,view,i,t,d,tiles,live,time)
+   geometry.draw(panel,view,i,t,d,tiles,live??preview,time)
    gl.bindFramebuffer(gl.FRAMEBUFFER,null)
    gl.disable(gl.DEPTH_TEST)
   }
@@ -309,11 +302,13 @@ export async function travelRenderer(canvas,files,city,config,onSkyline){
   combine.texture('plate',2,plate)
   combine.texture('exactKey',3,panel.color)
   combine.set('clock',time)
+  // The transferred exposure already contains the courtyard grain.
+  combine.set('grainGain',smooth(d/.084))
   combine.set('d',d)
   combine.set('zoom',zoom)
   origin[0]=(mark.x-rect.left)/rect.width;origin[1]=1-(mark.y-rect.top)/rect.height
   scale[0]=width/rect.width/entry;scale[1]=height/rect.height/entry
-  const focus=smooth(Math.log(zoom/entry)/Math.log(17/entry))
+  const focus=smooth(Math.log(zoom/4.48)/Math.log(14.5/4.48))
   combine.set('aperture',1-focus)
   combine.pair('origin',...origin)
   combine.pair('scale',...scale)
@@ -321,7 +316,7 @@ export async function travelRenderer(canvas,files,city,config,onSkyline){
   combine.matrix('rayFrame',rayFrame)
   gl.drawArrays(gl.TRIANGLES,0,3)
   if(d>112)photographed(referenceRays,reproject(view,world,projector),origin,scale,drift,ground,
-   view.origin[2]-ground,Math.min(1,zoom/entry),focus,smooth((zoom-1.95)/1.1)*smooth(Math.log(d/112)/Math.log(840/112)))
+   view.origin[2]-ground,Math.min(1,zoom/entry),focus,smooth((zoom-1.95)/1.1)*smooth(Math.log(d/161)/Math.log(1380/161)))
  }
  // The high-altitude part only needs the skyline and its surveyed points.
  // It can run while the courtyard imagery and mesh are in flight.
@@ -329,5 +324,5 @@ export async function travelRenderer(canvas,files,city,config,onSkyline){
  targets(config)
  onSkyline?.({draw})
  await size(config)
- return {draw,size,fit,detail,improve,project,compact,prime:geometry.prime,isPhone:()=>portrait,config}
+ return {draw,size,fit,detail,improve,project,compact,prime:geometry.prime,referenceTime:()=>live?.seconds,isPhone:()=>portrait,config}
 }

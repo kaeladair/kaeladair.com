@@ -33,9 +33,9 @@ void main(){
  vec3 lampColor=mix(vec3(tone),tint,.78);
  float depth=length(lamp.xy);
  float air=1.-smoothstep(510.,2380.,depth);
- float strength=mix(.31+.095*air,.69,resolve);
- float footprint=diameter*mix(1.,.38,resolve)*pre;
- float radius=footprint*(.56+.52*tone)*sqrt(2420./max(1.,axial));
+ float strength=mix(.20+.045*air,.61,resolve);
+ float footprint=diameter*mix(.77,.139,resolve)*pre;
+ float radius=footprint*(.56+.52*tone)*pow(2420./max(1.,axial),.28);
  gl_PointSize=clamp(radius,3.,64.);
  luminous=smoothstep(.08,.2,altitude/max(1.,axial))*lampColor*amount*strength*mix(.76+.24*air,1.,resolve);
  if(axial<3.||ray.z>=0.)gl_Position=vec4(-4.,-4.,-2.,1.);

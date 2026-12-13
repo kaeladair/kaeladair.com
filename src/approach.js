@@ -1,6 +1,7 @@
 // A light, solid model for a tap before the full room has arrived. Camera,
 // scale and material IDs match the high-resolution draw ranges.
 import {proxyMesh} from './proxy.js'
+import {parcels} from './parcels.js'
 import {palmSteps} from './palms.js'
 
 const offThread=typeof document==='undefined'
@@ -24,7 +25,16 @@ export async function assemble(bytes,phone){
  for(let i=0;i<foliage.indices.length;i++)indices[shell.indices.length+i]=foliage.indices[i]+offset
  const kinds=new Uint8Array(positions.length/3)
  kinds.fill(2,offset)
- return {positions,indices,kinds,phone,ranges:Array(4).fill([0,indices.length])}
+ const town=parcels()
+ let lots=town.next()
+ while(!lots.done){
+  if(!offThread&&performance.now()-time>3){
+   await new Promise(requestAnimationFrame)
+   time=performance.now()
+  }
+  lots=town.next()
+ }
+ return {positions,indices,kinds,phone,blocks:lots.value,ranges:Array(4).fill([0,indices.length])}
 }
 
 // Some mobile WebKit versions convert an entire ImageBitmap to RGBA on
@@ -60,7 +70,7 @@ if(offThread&&typeof self!=='undefined')self.onmessage=async({data,ports})=>{
    reply.postMessage(frame,[frame.rgba.buffer])
   }else{
    const mesh=await assemble(data.bytes,data.phone)
-   reply.postMessage(mesh,[mesh.positions.buffer,mesh.indices.buffer,mesh.kinds.buffer])
+   reply.postMessage(mesh,[mesh.positions.buffer,mesh.indices.buffer,mesh.kinds.buffer,...mesh.blocks.map(b=>b.buffer)])
   }
  }catch{reply.postMessage(null)}
 }

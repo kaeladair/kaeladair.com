@@ -7,15 +7,27 @@ export function frameFit(width,height){
  const film=phone?Math.min(1,a*3900/1800):Math.min(1,a*.75)
  return {a,phone,film}
 }
-// Only stretch the first part of an unusually cold journey. Before the
-// skyline program links, stay inside the photographed view (zoom < 2.18).
-// Once linked, the sky and surveyed lights need no neighbourhood assets
-// until d < 673. Recover smoothly with a speed ceiling of one.
-export function openingPace(t,dt,previous,waiting,sky){
- if(!waiting)return Math.min(1,previous+dt/340)
- const edge=sky?.404:.21
- return .88*Math.max(0,1-(t/edge)**2)
+// A common clock for both crops. The log magnification reaches a single
+// maximum rate around t=.425, then decelerates continuously. Both travel
+// directions retain exactly the same camera poses and endpoints.
+function gate(t){
+ return t<=0?0:t>=1?1:t*t*t*(10+t*(6*t-15))
 }
+export function travelPhase(t){
+ if(t<=0||t>=1)return t
+ const x=Math.min(1,t/.26)
+ return t+.056*x*x*(6+x*(3*x-8))-.068*gate((t-.42)/.48)+.012*gate((t-.8)/.2)
+}
+
+// Keep a late loader inside the optical portion. A linked skyline can
+// follow the plate to 4.16x. An unlinked one stays inside the DOM view.
+// The original clock is bounded so readiness can never cause a catch-up.
+export function openingPace(t,dt,previous,waiting,sky){
+ const edge=sky?.249:.16
+ const cap=waiting?.88*Math.max(0,1-(t/edge)**2):1
+ return Math.min(cap,previous+dt/340)
+}
+
 // The final pass uses one physical resolution, including in the last moving frame.
 export function screenSize({width,height,dpr,lite}){
  const ratio=Math.min(Math.max(1,dpr),Math.sqrt((lite?1550000:7070000)/(width*height)))

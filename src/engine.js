@@ -151,7 +151,7 @@ export async function engine({canvas,config,keys,city,geometry,peaks,beforeBuild
   if(!onLight||!config.restOnly||!globalThis.createImageBitmap)return
   if(seconds!==undefined)view.draw(seconds)
   const id=resizeVersion
-  createImageBitmap(canvas).then(img=>id===resizeVersion?onLight(img):img.close()).catch(()=>{})
+  createImageBitmap(canvas).then(img=>id===resizeVersion?onLight(img,seconds??0):img.close()).catch(()=>{})
  }
  sample()
  // There are only two lenses. Until the other one is decoded, the original
@@ -179,8 +179,10 @@ export async function engine({canvas,config,keys,city,geometry,peaks,beforeBuild
   if(pictures[id])view.size(next)
   else await (pending??=switchLens(id))
   if(version===resizeVersion){
-   if(pose&&pose[2]?.monitor>0)view.draw(...pose)
-   else sample(0)
+   // Resizing clears the surface. Restore once, at the active scene time,
+   // so no frame at time zero reaches the compositor between two draws.
+   if(!pose?.[2]?.monitor&&onLight&&config.restOnly&&globalThis.createImageBitmap)sample(pose?.[0]??0)
+   else view.draw(...(pose??[0]))
    if(requested){
     if(hot===id)onComputer(!!id,true)
     warm()
@@ -218,7 +220,7 @@ if(onWorker){
     })
     if(data.config.restOnly)data.onDetail=mesh=>self.postMessage({type:'detail',mesh},[mesh.positions.buffer,mesh.indices.buffer,mesh.kinds.buffer])
     data.onComputer=(phone,ok,error)=>self.postMessage({type:'computer',phone,ok,error})
-    data.onLight=img=>self.postMessage({type:'light',img},[img])
+    data.onLight=(img,seconds)=>self.postMessage({type:'light',img,seconds},[img])
     view=await engine(data)
     self.postMessage({type:'ready'})
    }else if(data.action==='build'){

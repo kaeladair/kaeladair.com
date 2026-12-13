@@ -15,7 +15,7 @@ await mkdir(new URL('public/assets/',project),{recursive:true})
 // The browser never needs shader comments or indentation. Only compact
 // the literal GLSL in these modules. Leave #version on its own line.
 const glsl={name:'compact-shaders',setup(b){
- b.onLoad({filter:/\/(?:aviation|night|district|cityGlass|dollyShaders|precision|wind)\.js$/},async({path})=>{
+ b.onLoad({filter:/\/(?:aviation|night|district|cityGlass|aerial|dollyShaders|precision|wind)\.js$/},async({path})=>{
   const file=await readFile(path,'utf8')
   const contents=file.replace(/\x60([^\x60]*)\x60/g,(_,shader)=>{
    const clean=shader.replace(/\/\/[^\n]*/g,'').replace(/\s+/g,' ')

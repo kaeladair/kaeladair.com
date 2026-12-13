@@ -21,6 +21,8 @@ Open [localhost](http://127.0.0.1:8000/). The output goes to `public/`. Pushing 
 
 - The overlook uses layered artwork, canvas lighting, moving planes and wind-driven grass. It stays visible while the 3D resources load.
 - The camera follows one path into a Three.js scene. A second camera frames the same geometry for phones. Baked Cycles lighting is projected onto the visible surfaces using depth maps for each camera position.
+- The distant roofs, windows and streetlights use the courtyard’s camera, depth buffer and street coordinates. A worker generates the surrounding blocks deterministically. Light from the photographed skyline follows the same lens as the buildings.
+- The camera follows a single acceleration and deceleration curve in both directions. Both the startup view and the live courtyard begin at the same moment in the water and foliage simulation.
 - For an immediate first tap, a small 3D model and 17 procedural palms follow the same camera path and wind field as the full detail view. A single geometry pass tests visibility against the two nearest lighting views. The camera keeps the same model throughout the visible approach.
 - Both camera stops are fixed. At build time, the site collects only the faces needed for both lenses, the approach, the CRT and the pool reflection. The browser loads this smaller mesh on the normal path. The full mesh supports the fallback camera.
 - On phones, a temporary worker converts the lighting images to RGBA in small strips so WebKit can upload the pixels without converting a full atlas during a frame. Older browsers can use the original image directly.

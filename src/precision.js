@@ -2,6 +2,7 @@
 // approaching the apartment. In particular a lamp, cable or railing cannot
 // drag a texel across a gap in front of it. Each exposure gets its own,
 // cached, high-precision visibility pass.
+import {aerial} from './aerial.js'
 import {wind} from './wind.js'
 import {distances,smooth} from './rail.js'
 import {keyCamera,reproject} from './camera.js'
@@ -20,7 +21,7 @@ precision highp float;
 layout(location=0) in vec3 p;
 uniform mat4 camera;
 uniform mat4 firstView,secondView,roomView;
-uniform float clock;
+uniform float clock,registration;
 layout(location=1) in float surfaceKind;
 flat out float kind;
 out float height;
@@ -29,10 +30,13 @@ out vec4 projectedA,projectedB,roomPoint;
 void main(){
  vec4 base=vec4(p,1.);
  kind=surfaceKind;height=p.z;
- gl_Position=camera*vec4(bendPlant(p,surfaceKind,clock),1.);
+ vec4 moved=vec4(bendPlant(p,surfaceKind,clock),1.);
+ gl_Position=camera*moved;
  projectedA=firstView*base;
  projectedB=secondView*base;
- roomPoint=roomView*base;
+ // The live image records plants after the wind pass. At the endpoint
+ // the visible and sampled silhouettes must coincide, including their tips.
+ roomPoint=roomView*mix(base,moved,registration);
 }`
 const material=`#version 300 es
 precision highp float;
@@ -63,6 +67,13 @@ vec4 sampleKey(vec4 p,sampler2D film,sampler2DShadow mask,vec4 box,float zNear){
  return vec4(exposed.rgb,valid*cover*exposed.a);
 }
 void main(){
+ // Do not stretch the last available exposure onto the outer parcels.
+ float coverage=1.;
+ if(d>224.){
+  float edge=max(abs(projectedB.x),abs(projectedB.y))/max(.001,projectedB.w);
+  coverage=1.-smoothstep(224.,352.,d)*smoothstep(.68,.989,edge);
+  if(coverage<=0.)discard;
+ }
  vec4 a=sampleKey(projectedA,first,firstMask,firstRect,nearPlane.x);
  vec4 b=sampleKey(projectedB,second,secondMask,secondRect,nearPlane.y);
  float l=(1.-delta)*a.a,r=delta*b.a;
@@ -90,7 +101,7 @@ void main(){
   live/=vec3(.994,1.003,1.034)*(1.028-.35*min(.54,dot(q,q)));
   color=mix(color,live,settled*seen);
  }
- painted=vec4(color,1.);
+ painted=vec4(color,1.)*coverage;
 }`
 function zBuffer(gl,w,h){
  const image=gl.createTexture(),fb=gl.createFramebuffer(),T=gl.TEXTURE_2D,F=gl.FRAMEBUFFER
@@ -112,6 +123,7 @@ function zBuffer(gl,w,h){
  },free(){gl.deleteTexture(image);gl.deleteFramebuffer(fb)}}
 }
 export function precisionPass(gl,program){
+ const basin=aerial(gl,program)
  const onlyZ=program(gl,position,depth),light=program(gl,original,material)
  let vao,xyz,materialIds,faces,segments,phone,calibration
  const memory=[],camera=new Float32Array(16)
@@ -123,6 +135,7 @@ export function precisionPass(gl,program){
   else{for(const ref of memory)ref?.free();memory.length=0}
  }
  function setup(data){
+  basin.setup(data.blocks)
   clear(phone===data.phone)
   phone=data.phone
   calibration=distances.map((_,i)=>{
@@ -168,7 +181,7 @@ export function precisionPass(gl,program){
   return slot.image
  }
  function draw(target,view,i,fraction,d,tiles,room,time){
-  if(!segments||d>=340)return false
+  if(!segments)return false
   const band=d<=4?0:d<=14?1:d<=68?2:3
   gl.bindVertexArray(vao)
   const first=depthFor(i),second=depthFor(i+1)
@@ -179,6 +192,7 @@ export function precisionPass(gl,program){
   gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT)
   light.start()
   light.set('clock',time)
+  light.set('registration',settled?1-smooth(d/.084):0)
   light.texture('firstMask',4,first);light.texture('secondMask',5,second)
   const a=tiles[i],b=tiles[i+1]
   light.texture('first',0,a.image);light.texture('second',1,b.image)
@@ -193,8 +207,11 @@ export function precisionPass(gl,program){
   light.set('settled',settled)
   light.set('d',d)
   light.matrix('camera',reproject(view,world,camera))
-  light.set('delta',smooth(fraction))
+  // The rail already eases. A second ease here would pulse the
+  // contrast once per exposure as the camera crosses the block.
+  light.set('delta',fraction)
   renderBand(band)
+  basin.draw(camera,d,view.fx)
   target.end()
   gl.bindVertexArray(null)
   return true

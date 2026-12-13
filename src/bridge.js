@@ -59,7 +59,7 @@ export async function connect({keys,masks,onResize,onLost,restOnly,onDetail,onLi
     const fail=reason=>{worker.terminate();if(started)onLost(reason);else reject(reason)}
     worker.onerror=e=>fail(new Error(e.message||'Offscreen rendering unavailable'))
     worker.onmessage=({data})=>{
-     if(data.type==='computer'){onComputer(data.phone,data.ok,data.error)}else if(data.type==='light'){onLight(data.img)}else if(data.type==='detail'){onDetail?.(data.mesh)}else if(data.type==='prepared'){
+     if(data.type==='computer'){onComputer(data.phone,data.ok,data.error)}else if(data.type==='light'){onLight(data.img,data.seconds)}else if(data.type==='detail'){onDetail?.(data.mesh)}else if(data.type==='prepared'){
       // A worker shares the GPU with the camera. Wait to link Three.js
       // and commit desk textures if a visitor is already in flight.
       const resume=()=>worker.postMessage({action:'build'})
