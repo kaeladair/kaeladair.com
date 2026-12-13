@@ -1,3 +1,6 @@
+import {rapidMesh} from './rapid.js'
+import {geometryFromCompact} from './compact.js'
+import {BufferAttribute,BufferGeometry} from 'three'
 import {readGeometry} from './geometry.js'
 import {monitorMesh} from './monitor_masks.js'
 import {precisionMesh} from './precision_masks.js'
@@ -27,8 +30,9 @@ async function model(data){
  if(!response.ok)throw new Error('Unable to load geometry')
  return new Uint8Array(await response.arrayBuffer())
 }
-export async function engine({canvas,config,keys,city,geometry,peaks,beforeBuild,onDetail,onLight,maskSources,monitors,onComputer}){
+export async function engine({canvas,config,keys,mobile,city,geometry,peaks,beforeBuild,onDetail,onLight,maskSources,monitors,onComputer}){
  const pictures=[]
+ let deskId=-1,requested=false,hot=-1,downloads
  let current=config,pending,deck=[],generation=0,lensVersion=0,resizeVersion=0
  const narrow=options=>+frameFit(options.width,options.height).phone
  async function photo(path){
@@ -39,6 +43,10 @@ export async function engine({canvas,config,keys,city,geometry,peaks,beforeBuild
   return img
  }
  function photographs(id){
+  if(mobile){
+   const urls=id===2?mobile.slice(6,8):[mobile[id]]
+   return Promise.all(urls.map((path,i)=>photo(path).catch(()=>photo(keys[id][i]))))
+  }
   const sources=id!==2&&config.restOnly?keys[id].slice(0,1):keys[id]
   return Promise.all(sources.map(photo))
  }
@@ -54,8 +62,18 @@ export async function engine({canvas,config,keys,city,geometry,peaks,beforeBuild
   await new Promise(resolve=>setTimeout(resolve,0))
   await beforeBuild()
  }:null
- if(checkpoint)await beforeBuild()
- const geometryRequest=model(geometry).then(bytes=>readGeometry(bytes,checkpoint))
+ // Mobile has one survey covering both lenses, both halves of the CRT
+ // move and the pool reflection. It replaces the full mesh and all four
+ // remapping files. The same GPU-ready arrays survive a rotation.
+ const compact=mobile?.[8]
+ let shared
+ if(checkpoint&&!compact)await beforeBuild()
+ const geometryRequest=model(compact||geometry).then(async bytes=>{
+  if(!compact)return readGeometry(bytes,checkpoint)
+  shared=await rapidMesh(bytes,checkpoint)
+  return geometryFromCompact(shared,{BufferAttribute,BufferGeometry})
+ })
+ if(compact)onDetail=null
  const received=[]
  function coverage(phone){
   return received[+phone]??(received[+phone]=model(maskSources[+phone]))
@@ -69,6 +87,9 @@ export async function engine({canvas,config,keys,city,geometry,peaks,beforeBuild
  }
  if(onDetail)geometryRequest.then(geo=>detail(geo,config)).catch(()=>{})
  const first=narrow(config)
+ // Fetch the desk along with the room on small screens. Keep only the
+ // compressed bytes until the relevant geometry and camera have arrived.
+ if(mobile&&!globalThis.navigator?.connection?.saveData)preload()
  let view,geo
  try{
   const [model,source,base,pane]=await Promise.all([geometryRequest,config.restOnly?null:photo(city),photographs(first),photographs(2)])
@@ -86,14 +107,28 @@ export async function engine({canvas,config,keys,city,geometry,peaks,beforeBuild
  const gl=view.renderer.getContext()
  const attributes=geo.attributes
  const positions=attributes.position.array,indices=geo.index.array,kind=attributes.kind.array
- let deskId=-1,requested=false,hot=-1,downloads
+ async function smallPictures(lens){
+  const [packet,glass]=await Promise.all([compressed(mobile[lens+2]),compressed(mobile[lens+4])])
+  const table=new DataView(await packet.slice(0,28).arrayBuffer())
+  let offset=28
+  const cells=[]
+  for(let i=0;i<7;i++){
+   const bytes=table.getUint32(i*4,true)
+   if(bytes<32||bytes>packet.size-offset)throw Error('Invalid desk image')
+   cells.push(packet.slice(offset,offset+=bytes,'image/webp'))
+  }
+  if(offset!==packet.size)throw Error('Incomplete desk')
+  return [...cells,glass]
+ }
  // An About tap can start requests for the desk. Keep them compressed
  // until the camera stops. The renderer takes ownership on warm().
  function preload(){
   const lens=narrow(current)
   if(!monitors||!onComputer||deskId===lens||downloads?.lens===lens)return
   const parts=monitors[lens]
-  const ready=Promise.all([model(parts[8]),Promise.all(parts.slice(0,8).map(compressed))])
+  const original=()=>Promise.all(parts.slice(0,8).map(compressed))
+  const files=mobile&&typeof createImageBitmap==='function'?smallPictures(lens).catch(original):original()
+  const ready=Promise.all([compact?null:model(parts[8]),files])
   downloads={lens,ready}
   ready.catch(()=>{if(downloads?.ready===ready)downloads=null})
  }
@@ -113,31 +148,46 @@ export async function engine({canvas,config,keys,city,geometry,peaks,beforeBuild
   try{
    const [bytes,files]=await ready
    if(!active())return
-   const data=await monitorMesh(positions,indices,kind,attributes.normal.array,!!lens,bytes,checkpoint)
-   const gate=current.lite&&config.restOnly&&beforeBuild
+   const data=shared||await monitorMesh(positions,indices,kind,attributes.normal.array,!!lens,bytes,checkpoint)
+   const gate=current.lite&&config.restOnly&&!onWorker&&beforeBuild
    if(gate)await gate()
    if(!active())return
    batch=view.beginMonitor(data,!!lens)
    for(let i=0;i<files.length;i++){
-    const bitmap=await decode(files[i])
+    let bitmap,upload
+    try{bitmap=await decode(files[i])}
+    catch(error){
+     if(!mobile)throw error
+     bitmap=await decode(monitors[lens][i])
+    }
     try{
      // Home can be tapped during the previous decode.
      if(gate)await gate()
      if(!active())return
+     upload=performance.now()
      batch.add(i,bitmap)
     }finally{bitmap.close?.()}
     // Leave room for interactive frames on browsers without worker WebGL.
     if(!onWorker){
-     await new Promise(requestAnimationFrame)
+     // Each asynchronous decode already gives input a turn. Only wait a
+     // complete frame after a substantial upload on a main-thread phone.
+     if(!compact||performance.now()-upload>4)await new Promise(requestAnimationFrame)
      if(checkpoint)await beforeBuild()
     }
    }
-   if(!active()||!batch.finish())return
+   if(!active())return
+   if(!batch.stage())throw Error('Incomplete monitor setup')
    await presented()
-   if(active()){
-    hot=lens
-    onComputer(!!lens,true)
-   }
+   if(!active())return
+   // Texture allocation and draw errors need not throw in WebGL. Validate
+   // once after the existing GPU fence, before exposing the new projectors.
+   // On failure the finally clause releases every uncommitted allocation.
+   if(gl.isContextLost())throw Error('Monitor context lost')
+   const error=gl.getError()
+   if(error!==gl.NO_ERROR)throw Error('Monitor WebGL error 0x'+error.toString(16))
+   if(!batch.finish())throw Error('Monitor setup cancelled')
+   hot=lens
+   onComputer(!!lens,true)
   }catch(error){
    if(active()){
     deskId=-1
@@ -196,11 +246,15 @@ export async function engine({canvas,config,keys,city,geometry,peaks,beforeBuild
   const fence=gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0)
   if(!fence)return Promise.resolve()
   gl.flush()
-  return new Promise(resolve=>{
+  const until=performance.now()+4000
+  return new Promise((resolve,reject)=>{
    function poll(){
     if(gl.isContextLost()){resolve();return}
-    if(gl.clientWaitSync(fence,0,0)===gl.TIMEOUT_EXPIRED){setTimeout(poll,3);return}
-    gl.deleteSync(fence);resolve()
+    const status=gl.clientWaitSync(fence,0,0)
+    if(status===gl.TIMEOUT_EXPIRED&&performance.now()<until){setTimeout(poll,3);return}
+    gl.deleteSync(fence)
+    if(status===gl.TIMEOUT_EXPIRED||status===gl.WAIT_FAILED)reject(Error('Frame did not finish'))
+    else resolve()
    }
    setTimeout(poll,1)
   })

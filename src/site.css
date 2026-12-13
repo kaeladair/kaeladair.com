@@ -54,7 +54,10 @@ html.assembling,html.assembling body{background:#04080c}
 }
 #computer:focus-visible { outline:1px solid currentColor; outline-offset:2px; border-radius:3px }
 #computer:is(:focus-visible,:active)::before { animation:none; opacity:1 }
-#computer[aria-busy=true]{cursor:progress}
+#computer[aria-busy=true]{cursor:progress;animation:none;pointer-events:none}
+#computer[aria-busy=true]::before{animation:computerWait 1.3s ease-in-out infinite}
+@keyframes computerWait{0%,100%{transform:translate(-50%,-50%) scale(.85);opacity:.98}50%{transform:translate(-50%,-50%);opacity:.44}}
+#room[data-focus=transcript] #profile{clip-path:none;width:auto;height:auto;top:12%;left:8%;max-width:85%;color:#fffaf1;font:500 clamp(16px,2vw,24px)/1.4 Urbanist,sans-serif;white-space:pre-line;text-shadow:0 1px 6px #000}
 #profile{position:absolute;pointer-events:none;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;white-space:pre}
 #room[data-shot=paper] #profile{clip-path:none;box-sizing:border-box;white-space:pre-line;color:#b9ece2;text-shadow:0 0 .5em #9affff77;background:radial-gradient(#052531,#02131a);font-family:Menlo,monospace;line-height:1.42;border-radius:6%;transform:translate(-50%,-50%);text-align:left}
 #room[data-shot=paper] img{transform:translate(-50%,-50%);object-fit:fill;inset:auto}

@@ -14,7 +14,7 @@ import {textureFor} from './flight'
 import {ambience} from './atmosphere'
 import {terminalGLSL,terminalCanvas} from './terminal'
 import {profileGLSL} from './profile.js'
-import {monitorTrack,profileTexture} from './monitor.js'
+import {monitorTrack,profileTexture,releaseRaster} from './monitor.js'
 import {steam} from './steam'
 import {projectors,projectedUniforms,projectorFrag,frameCamera,frameFit,viewMatrix,smooth} from './flight'
 import {lateTraffic,streetGLSL} from './traffic'
@@ -142,6 +142,7 @@ export async function createCourtyard(canvas,geo,shots,source,initial,peaks,chec
  const scene=new Scene(),camera=createCamera()
  const time={value:0}
  const crtMap=new CanvasTexture(terminalCanvas());crtMap.minFilter=LinearMipmapLinearFilter
+ crtMap.onUpdate=releaseRaster
  const pane=textureFor(shots[2][1])
  renderer.initTexture(pane)
  // Culling and draw sorting use the same world bound in both lenses.
@@ -189,28 +190,43 @@ export async function createCourtyard(canvas,geo,shots,source,initial,peaks,chec
   phone=!!phone
   if(fit?.phone!==phone||!data?.ranges)throw Error('Monitor view changed')
   pending?.cancel()
-  const next=monitorTrack(renderer,projected.prepare(phone)[0],data,phone)
+  const next=monitorTrack(renderer,projected.prepare(phone)[0],data,phone,geo.boundingSphere)
+  let raster=null,staged=false,added=0
+  function prepareRaster(){
+   if(!uniforms.profileMap.value&&!raster)raster=profileTexture(renderer)
+  }
   function cancel(){
    if(pending!==batch)return
    pending=null
+   raster?.dispose()
    next.dispose()
   }
   function add(i,bitmap){
    if(pending!==batch)throw Error('Monitor upload cancelled')
-   try{next.add(i,bitmap)}catch(error){cancel();throw error}
+   try{
+    next.add(i,bitmap)
+    if(++added===3)prepareRaster()
+   }catch(error){cancel();throw error}
   }
-  function finish(){
+  function stage(){
    if(pending!==batch)return false
+   if(staged)return true
    try{
     if(fit.phone!==phone||!next.finish()){cancel();return false}
-    if(!uniforms.profileMap.value)uniforms.profileMap.value=profileTexture(renderer)
-    track?.dispose()
-    track=next
-    pending=null
+    prepareRaster()
+    staged=true
     return true
    }catch(error){cancel();throw error}
   }
-  const batch={add,finish,cancel,phone}
+  function finish(){
+   if(!stage())return false
+   if(raster)uniforms.profileMap.value=raster
+   track?.dispose()
+   track=next
+   pending=null
+   return true
+  }
+  const batch={add,stage,finish,cancel,phone}
   pending=batch
   return batch
  }
@@ -257,8 +273,7 @@ export async function createCourtyard(canvas,geo,shots,source,initial,peaks,chec
   sky.renderOrder=d===0?10:-10
   if(u){
    structure.geometry=track.draw(camera,uniforms,a,u,travel.profileSeconds??-1)
-   // The last visible pool vertices leave the frame before key one.
-   if(u<.125)mirror.update(camera,u,true)
+   if(track.reflection)mirror.update(camera,u,true)
   }else{
    uniforms.monitor.value=0
    frameCamera(camera,d,phone,a,film)

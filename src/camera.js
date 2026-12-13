@@ -13,6 +13,11 @@ export function cameraAt(d,phone,a,film,drift=null){
  const sy=(drift?-2*drift.y:phone?.31*a/film:0)-fy*h/(s+3.8)
  const near=Math.max(.035,Math.min(80,d*.006))
  const far=2200+d*4
+ const view={right,up,forward,origin,fx,fy,sx,sy,near,far}
+ view.rays=rayBasis(view)
+ return view
+}
+export function rayBasis({right,up,forward,origin,fx,fy,sx,sy}){
  const rays=new Float64Array(16)
  for(let j=0;j<3;j++){
   rays[j]=right[j]/fx
@@ -21,7 +26,7 @@ export function cameraAt(d,phone,a,film,drift=null){
   rays[j+12]=origin[j]
  }
  rays[15]=1
- return {right,up,forward,origin,fx,fy,sx,sy,rays,near,far}
+ return rays
 }
 export function keyCamera(i,phone){
  const d=distances[i]

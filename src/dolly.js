@@ -3,7 +3,8 @@ import {filmGate} from './film.js'
 import {createSurvey} from './cityGlass.js'
 const world=new Float64Array([1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1])
 import {door,entry,clamp,smooth,frameFit,distances,screenSize} from './rail.js'
-import {travelLens,reproject} from './camera.js'
+import {displayView} from './monitorCamera.js'
+import {travelLens,rayBasis,reproject} from './camera.js'
 import {fullScreen,composite} from './dollyShaders.js'
 
 function decoded(el){
@@ -57,13 +58,22 @@ function processAsset(data){
   try{lab.postMessage(data,[port2])}catch{done(null)}
  })
 }
+async function assetRequest(url,priority){
+ const pending=window.flightRequests?.get(url)
+ if(pending){
+  window.flightRequests.delete(url)
+  const response=await pending
+  if(response?.ok)return response
+ }
+ return fetch(url,{priority})
+}
 export async function exposure(path,priority='low',mobile=false){
  // A DOM image can be "loaded" while its WebP still awaits decoding.
  // Decode off the animation path, then keep only the GPU texture.
  const url=webp(path)
  if(globalThis.createImageBitmap){
   try{
-   const r=await fetch(url,{priority})
+   const r=await assetRequest(url,priority)
    if(r.ok){
     const blob=await r.blob()
     if(mobile&&globalThis.OffscreenCanvas){
@@ -80,7 +90,7 @@ export async function exposure(path,priority='low',mobile=false){
  return decoded(el)
 }
 async function approachModel(url,phone){
- const request=await fetch(url.startsWith('./')?url:'data:application/octet-stream;base64,'+url,{priority:'high'})
+ const request=await assetRequest(url.startsWith('./')?url:'data:application/octet-stream;base64,'+url,'high')
  if(!request.ok)throw Error('No travel geometry')
  const bytes=await request.arrayBuffer()
  // The compressed bytes remain available if a worker lacks gzip support.
@@ -150,11 +160,12 @@ function target(gl,w,h){
  gl.renderbufferStorage(gl.RENDERBUFFER,gl.DEPTH_COMPONENT24,w,h)
  gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,color,0)
  gl.framebufferRenderbuffer(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.RENDERBUFFER,depth)
- if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE)throw Error('Incomplete travel surface')
+ const complete=gl.checkFramebufferStatus(gl.FRAMEBUFFER)===gl.FRAMEBUFFER_COMPLETE
  gl.bindFramebuffer(gl.FRAMEBUFFER,null)
+ function free(){gl.deleteRenderbuffer(depth);gl.deleteTexture(color);gl.deleteFramebuffer(buf)}
+ if(!complete){free();throw Error('Incomplete travel surface')}
  const transient=[gl.DEPTH_ATTACHMENT]
- return {buf,color,end(){gl.invalidateFramebuffer(gl.FRAMEBUFFER,transient)},
-  free(){gl.deleteRenderbuffer(depth);gl.deleteTexture(color);gl.deleteFramebuffer(buf)}}
+ return {buf,color,free,end(){gl.invalidateFramebuffer(gl.FRAMEBUFFER,transient)}}
 }
 export async function travelRenderer(canvas,files,city,config,onSkyline){
  function fetchSet(phone){
@@ -192,7 +203,7 @@ export async function travelRenderer(canvas,files,city,config,onSkyline){
  const rayFrame=new Float32Array(16),projector=new Float32Array(16)
  const origin=[0,0],scale=[0,0]
  let referenceRays,ground
- let width,height,panel,tiles,portrait,active,sheetWidth,improved,atlas
+ let width,height,panel,tiles,portrait,active,sheetWidth,atlas
  function full(img,ready=false){
   return {image:texture(gl,img),box:[0,0,1,1],ready}
  }
@@ -201,7 +212,7 @@ export async function travelRenderer(canvas,files,city,config,onSkyline){
    if(live)gl.deleteTexture(live.tex);live=null
    for(const t of new Set([atlas,...tiles.map(k=>k.image)]))gl.deleteTexture(t)
   }
-  sheetWidth=sheet.width;improved=0
+  sheetWidth=sheet.width
   const image=atlas=texture(gl,sheet),dx=1/sheetWidth,dy=1/sheet.height
   tiles=distances.map((_,i)=>{
    if(!i)return full(rest)
@@ -243,14 +254,30 @@ export async function travelRenderer(canvas,files,city,config,onSkyline){
  function targets(next){
   fit(next.width,next.height)
   const [w,h]=screenSize(next)
-  if(w===canvas.width&&h===canvas.height&&panel)return
+  if(w===canvas.width&&h===canvas.height&&panel!==undefined)return restore()
   panel?.free()
+  panel=null
   if(live)gl.deleteTexture(live.tex);live=null
   if(w!==canvas.width)canvas.width=w
   if(h!==canvas.height)canvas.height=h
   panel=target(gl,w,h)
   combine.start()
   combine.pair('pixelSize',1/w,1/h)
+ }
+ // Only the hidden travel pass owns these attachments. Keep both camera
+ // exposures, the live sample, geometry and the canvas itself in place.
+ function trim(){
+  if(!config.lite||!panel)return
+  panel.free()
+  panel=null
+  geometry.trim()
+  gl.flush()
+ }
+ function restore(){
+  if(panel)return
+  panel=target(gl,canvas.width,canvas.height)
+  geometry.prime(true)
+  gl.viewport(0,0,canvas.width,canvas.height)
  }
  function detail(data){
   if(data.phone!==portrait)return
@@ -259,12 +286,8 @@ export async function travelRenderer(canvas,files,city,config,onSkyline){
  function improve(i,img,mobile){
   if(mobile!==portrait||tiles[i].ready)return
   tiles[i]=full(img,true)
-  improved++
- }
- // When all exposures have replaced their cells there is no need to
- // copy or retain the wide row. A partial set keeps the original atlas.
- function compact(){
-  if(atlas&&improved===tiles.length-1){
+  // Only the final replacement frees a shared travel atlas.
+  if(atlas&&tiles.every((tile,k)=>!k||tile.ready)){
    gl.deleteTexture(atlas)
    atlas=null
   }
@@ -282,11 +305,12 @@ export async function travelRenderer(canvas,files,city,config,onSkyline){
   live={tex,seconds,x:1/film,y:a/(film*(phone?1800/3900:4/3))}
   return true
  }
- function draw({d,zoom,mark,rect,drift,time=0}){
+ function draw({d,zoom,mark,rect,drift,time=0,monitor}){
+  if(!panel)restore()
   // Both directions use the very same world-space curve. No timing is
   // inferred from network progress or the main courtyard render loop.
-  const view=travelLens(width,height,d,drift)
-  rayFrame.set(view.rays)
+  const view=monitor?displayView(monitor,portrait,width/height):travelLens(width,height,d,drift)
+  rayFrame.set(view.rays||rayBasis(view))
   let i=0
   while(i<distances.length-2&&distances[i+1]<d)i++
   const a=distances[i],b=distances[i+1]
@@ -324,5 +348,5 @@ export async function travelRenderer(canvas,files,city,config,onSkyline){
  targets(config)
  onSkyline?.({draw})
  await size(config)
- return {draw,size,fit,detail,improve,project,compact,prime:geometry.prime,referenceTime:()=>live?.seconds,isPhone:()=>portrait,config}
+ return {draw,size,fit,detail,improve,project,trim,prime:inside=>panel&&geometry.prime(inside),referenceTime:()=>live?.seconds,isPhone:()=>portrait,config}
 }

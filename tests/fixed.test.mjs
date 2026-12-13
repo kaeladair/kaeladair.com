@@ -50,7 +50,7 @@ const original=await file('court.mesh.gz')
 const compressed=await file('court.fixed.gz')
 const geo=await readGeometry(original),trimmed=await readGeometry(compressed)
 
-test('the fallback renderer defers unpacking the room and masks when the user leaves',async()=>{
+test('the fallback renderer defers unpacking the room and masks when the user leaves',async t=>{
  const g=trimmed.attributes
  const p=g.position.array,i=trimmed.index.array
  const near=await file('n.near.gz'),desk=await file('n.screen.gz')
@@ -59,7 +59,10 @@ test('the fallback renderer defers unpacking the room and masks when the user le
   pause=>precisionMesh(p,i,true,near,pause,g.kind.array),
   pause=>monitorMesh(p,i,g.kind.array,g.normal.array,true,desk,pause)
  ]
- for(const run of checks){
+ // Advance past a frame slice on every clock check, even on fast CI.
+ let ms=0
+ t.mock.method(performance,'now',()=>ms+=5)
+ for(const [index,run] of checks.entries()){
   const waiting=Promise.withResolvers(),resume=Promise.withResolvers()
   let calls=0,finished=false
   const result=run(()=>{calls++;waiting.resolve();return resume.promise})
@@ -72,7 +75,10 @@ test('the fallback renderer defers unpacking the room and masks when the user le
   const decoded=await result
   assert.equal(finished,true)
   assert.ok((decoded.index?.array??decoded.indices).length>0)
-  assert.equal(calls,1)
+  if(index===2){
+   assert.ok(calls>1)
+   assert.deepEqual(decoded,await monitorMesh(p,i,g.kind.array,g.normal.array,true,desk))
+  }else assert.equal(calls,1)
  }
 })
 

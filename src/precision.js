@@ -127,12 +127,16 @@ export function precisionPass(gl,program){
  const onlyZ=program(gl,position,depth),light=program(gl,original,material)
  let vao,xyz,materialIds,faces,segments,phone,calibration
  const memory=[],camera=new Float32Array(16)
+ function trim(){
+  for(const ref of memory)ref?.free()
+  memory.length=0
+ }
  function clear(reuse=false){
   if(!vao)return
   gl.deleteVertexArray(vao);gl.deleteBuffer(xyz);gl.deleteBuffer(materialIds);gl.deleteBuffer(faces)
   vao=segments=null
   if(reuse){for(const ref of memory)if(ref)ref.i=-1}
-  else{for(const ref of memory)ref?.free();memory.length=0}
+  else trim()
  }
  function setup(data){
   basin.setup(data.blocks)
@@ -226,5 +230,5 @@ export function precisionPass(gl,program){
   gl.bindFramebuffer(gl.FRAMEBUFFER,null)
   gl.disable(gl.DEPTH_TEST)
  }
- return {draw,prime,setup}
+ return {draw,prime,setup,trim}
 }

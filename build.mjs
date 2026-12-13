@@ -15,11 +15,24 @@ await mkdir(new URL('public/assets/',project),{recursive:true})
 // The browser never needs shader comments or indentation. Only compact
 // the literal GLSL in these modules. Leave #version on its own line.
 const glsl={name:'compact-shaders',setup(b){
+ // Private identifiers shared by the GLSL snippets. Keep WebGL names,
+ // uniforms, built-ins and JS substitutions intact. All stages use the
+ // same map so a vertex output always matches its fragment input.
+ const symbols=('projectedA projectedB roomPoint surfaceKind exposureColor color luminous coverage layer sampleAt '+
+  'margin sampleKey indirect occluded clouds nightSky lampColor footprint axial centered asphalt exposed '+
+  'projected strength corridor zNear painted border bearing airTrack airPulse airOptics invRange velocity '+
+  'duration angular tangent period opacity radius phase trail arrivals freeEnd bendPlant flutter breeze '+
+  'frond validity surface base height source smear kind sway falloff tangentSpeed moved white bright '+
+  'travel point place width edge cover haze fade size faces power data sizeValue valid bias texel windTime '+
+  'spread roofs detail distanceFade').split(' ')
+ const aliases=new Map(symbols.map((s,i)=>[s,'Z'+i.toString(36)]))
  b.onLoad({filter:/\/(?:aviation|night|district|cityGlass|aerial|dollyShaders|precision|wind)\.js$/},async({path})=>{
   const file=await readFile(path,'utf8')
   const contents=file.replace(/\x60([^\x60]*)\x60/g,(_,shader)=>{
+   if(/\bZ[a-z0-9]+\b/.test(shader))throw Error('Reserved compact shader name')
    const clean=shader.replace(/\/\/[^\n]*/g,'').replace(/\s+/g,' ')
-     .replace(/\s*([{}()[\],;=*\/])\s*/g,'$1')
+     .replace(/\b\w+\b/g,token=>aliases.get(token)||token)
+     .replace(/\s*([{}()[\],;=*\/?!:&|<>])\s*/g,'$1')
      .replace('#version 300 es ','#version 300 es\n')
    return '\x60'+clean+'\x60'
   })
@@ -74,6 +87,11 @@ const subset=await Promise.all([
  ...fixed.desk.map((m,i)=>asset('wn'[i]+'.screen.gz',m))
 ])
 page=page.replace('id="geometry"',`id="geometry" data-fixed='${JSON.stringify(subset)}'`)
+// The phone drawing buffer is smaller than the authoring cameras. Keep
+// the full-resolution sources for desktop and generate distinct cache keys.
+const mobile=await Promise.all(['w.room.webp','n.room.webp','w.approach.bin','n.approach.bin',
+ 'w.display.webp','n.display.webp','ripples.small.webp','pane.small.webp','rapid.gz'].map(name=>asset(name)))
+page=page.replace('id="geometry"',`id="geometry" data-mobile='${JSON.stringify(mobile)}'`)
 const points=data.positions.length/3,indices=data.indices.length,parts=data.parts
 if(!points||!indices||!parts||indices%3)throw new Error('Geometry failed validation')
 const rail=['0','0_22','0_62','1','1_45','2_9','5','8','12','17','23','32','45','65','97','146','224','340']
@@ -87,11 +105,31 @@ await Promise.all([
  asset('engine.js',worker.outputFiles[0].contents),asset('court.mesh.gz',mesh),asset('courtyard.js',assembly.outputFiles[0].contents)
 ])
 page=page.replace('>ROUTE<','>'+JSON.stringify(pathMaps)+'<')
-const hints=pathMaps.map(([sheet,depth,rest],i)=>[sheet,depth,rest].map(uri=>{
- const attr='as="fetch" crossorigin fetchpriority="high"'
- const media=i?'(max-aspect-ratio: 12399/10000)':'(min-aspect-ratio: 31/25)'
- return '<link rel="preload" '+attr+' href="'+uri+'" media="'+media+'">'
-}).join('\n    ')).join('\n    ')
+// Keep the optical registration and the lamp buffer at authoring size.
+// Narrow phones only show the central field. Match the preload to the
+// selected source so Safari never has to request both versions.
+for(const name of ['city','sky','thatch']){
+ const media='(max-width: 700px) and (max-aspect-ratio: 3/4)'
+ const desktop='./assets/'+name+'.webp'
+ const small=await asset(name+'.mobile.webp')
+ const image='<img id="'+name+'" alt="" src="'+desktop+'">'
+ page=page.replace(image,'<picture><source media="'+media+'" srcset="'+small+'">'+image+'</picture>')
+ page=page.replace(/<link rel="preload" as="image" [^>]*>/g,tag=>tag.includes('"'+desktop+'"')?
+   tag.replace(' href=', ' media="'+media+'" href=').replace(desktop,small)+'\n    '+
+   tag.replace(' href=',' media="not all and '+media+'" href='):tag)
+}
+// Start one request per flight asset. Passing the same response to
+// the renderer avoids a second image transfer in WebKit web views whose
+// preload cache is unavailable. No fetch is needed for reduced motion.
+const early=pathMaps.map(list=>list.slice(0,3))
+const hints=`<script>
+if(window.WebGL2RenderingContext&&window.DecompressionStream&&window.createImageBitmap&&!matchMedia('(prefers-reduced-motion: reduce)').matches){
+ const first=${JSON.stringify(early)}[+(innerWidth/innerHeight<1.24)]
+ const requests=window.flightRequests=new Map()
+ for(const url of first)requests.set(url,fetch(url,{priority:'high'}).catch(()=>null))
+ setTimeout(()=>requests.clear(),15000)
+}
+</script>`
 page=page.replace('</head>',hints+'\n  </head>')
 page=page.replace('/* COURTYARD */',(await read('src/site.css','utf8'))+stillProfileCSS()).replace('>LIGHTS<','>'+JSON.stringify(maps)+'<')
 for(const [path,url] of urls)page=page.replaceAll(path,url)

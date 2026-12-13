@@ -44,14 +44,29 @@ export async function monitorMesh(positions,indices,kind,normals,phone,data,chec
  }
  const offset=new Uint32Array([0,0,b,a])
  let glass=0
- for(let i=0;i<triangles;i++){
-  const tag=(mask[header+(i>>2)]>>(2*(i&3)))&3
-  if(!tag)continue
-  const j=3*i,q=offset[tag],type=kind[indices[j]]
-  if(type===17||(type===3&&tag!==3))invalid()
-  if(type===3)glass++
-  faces[q]=vertex(indices[j]);faces[q+1]=vertex(indices[j+1]);faces[q+2]=vertex(indices[j+2])
-  offset[tag]+=3
+ function remapRange(first,end){
+  for(let i=first;i<end;i++){
+   const tag=(mask[header+(i>>2)]>>(2*(i&3)))&3
+   if(!tag)continue
+   const j=3*i,q=offset[tag],type=kind[indices[j]]
+   if(type===17||(type===3&&tag!==3))invalid()
+   if(type===3)glass++
+   faces[q]=vertex(indices[j]);faces[q+1]=vertex(indices[j+1]);faces[q+2]=vertex(indices[j+2])
+   offset[tag]+=3
+  }
+ }
+ // Keep the hot loop synchronous. Embedded WebViews without worker WebGL
+ // yield to input through the engine's existing navigation barrier.
+ if(!checkpoint)remapRange(0,triangles)
+ else{
+  let start=performance.now()
+  for(let i=0;i<triangles;i+=32768){
+   remapRange(i,Math.min(i+32768,triangles))
+   if(i+32768<triangles&&performance.now()-start>=4){
+    await checkpoint()
+    start=performance.now()
+   }
+  }
  }
  if(count!==verts||offset[1]!==a||offset[3]!==b||offset[2]!==c||glass!==word(9))invalid()
  return {positions:xyz,indices:faces,kind:types,normals:normal,ranges:[[0,b],[a,c-a]]}

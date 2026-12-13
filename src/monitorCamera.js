@@ -42,3 +42,11 @@ export function monitorView(t,phone,ratio,pad=1){
  const fx=2/(v.film*pad)
  return {...v,origin:v.eye,fx,fy:fx*ratio,sx:0,sy:v.sy/pad,near:.012,far:110}
 }
+// The source cameras and visibility survey keep their full gates.
+// Give very tall displays a slightly narrower view within that coverage.
+export function displayView(t,phone,ratio){
+ const v=monitorView(t,phone,ratio)
+ const zoom=phone?Math.pow(Math.max(1,.474/ratio),t):1
+ v.fx*=zoom;v.fy*=zoom
+ return v
+}

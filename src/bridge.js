@@ -29,7 +29,7 @@ let link=resource.dataset.src
 if(!link)link=URL.createObjectURL(new Blob([resource.textContent],{type:'text/javascript'}))
 else link=new URL(link,document.baseURI).href
 
-export async function connect({keys,masks,onResize,onLost,restOnly,onDetail,onLight,desk,onComputer}){
+export async function connect({keys,mobile,masks,onResize,onLost,restOnly,onDetail,onLight,desk,onComputer}){
  const mesh=get('geometry')
  const image=get('city')
  const absolute=data=>data.startsWith('./')?new URL(data,document.baseURI).href:'data:image/webp;base64,'+data
@@ -39,7 +39,7 @@ export async function connect({keys,masks,onResize,onLost,restOnly,onDetail,onLi
  const groups=(list,count)=>list.map(group=>group.map((value,k)=>k<count?absolute(value):bytes(value)))
  const maskSources=(fixed?fixed.slice(1,3):masks).map(bytes),monitors=groups(desk,8)
  if(fixed)monitors.forEach((m,i)=>m[8]=bytes(fixed[3+i]))
- const params={geometry,maskSources,monitors,keys:keys.map((list,i)=>(restOnly&&i<2?list.slice(0,1):list).map(absolute)),city:image.src,peaks:restOnly?'':get('lamps').textContent,config:{...settings(),restOnly}}
+ const params={geometry,maskSources,monitors,mobile:mobile&&restOnly&&mobile.map(absolute),keys:keys.map((list,i)=>(restOnly&&i<2?list.slice(0,1):list).map(absolute)),city:image.currentSrc||image.src,peaks:restOnly?'':get('lamps').textContent,config:{...settings(),restOnly}}
  let canvas=get('court')
  const canOffload=typeof Worker==='function'&&typeof canvas.transferControlToOffscreen==='function'&&typeof OffscreenCanvas==='function'
  if(canOffload&& !(__TEST__&&new URLSearchParams(location.search).has('mainthread'))){
@@ -85,10 +85,10 @@ export async function connect({keys,masks,onResize,onLost,restOnly,onDetail,onLi
   }
  }
  // Via the same engine, support browsers without offscreen WebGL.
- if(params.config.lite&&restOnly){
+ if(params.config.lite&&restOnly&&!params.mobile?.[8]){
   // On older mobile WebKit just fetch compressed bytes during the ride.
   // Parsing and all WebGL work still wait until the camera reaches the pool.
-  await awaitDeck(true)
+  if(navigator.connection?.saveData)await awaitDeck(true)
   const external=typeof geometry==='string'&&!navigator.connection?.saveData
   const data=external&&await fetch(geometry,{priority:'low'}).then(r=>r.ok?r.arrayBuffer():null).catch(()=>null)
   await awaitDeck()
