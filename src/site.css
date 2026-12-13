@@ -18,11 +18,42 @@ html.assembling,html.assembling body{background:#04080c}
 #room[aria-hidden=false]{pointer-events:auto}
 #room:focus{outline:none}
 #exitRoom{left:max(3.75vw,20px,env(safe-area-inset-left));bottom:max(3.9vh,18px,env(safe-area-inset-bottom));padding:0 8px;z-index:8;font-size:clamp(15px,1.05vw,21px);font-weight:500}
-#computer{appearance:none;outline:0;position:absolute;transform:translate(-50%,-50%);padding:0;margin:0;min-width:52px;min-height:52px;background:none;border:0;z-index:4;cursor:pointer;touch-action:manipulation;color:#c7fbff}
-#computer:after{content:"";position:absolute;inset:50% auto auto 50%;transform:translate(-50%,-50%);width:var(--glass);height:calc(var(--glass) * .8);border-radius:17%;opacity:0;transition:opacity .26s ease-out;background:rgba(120,210,245,.14);box-shadow:0 0 16px 2px rgba(115,207,239,.19);pointer-events:none}
-#computer:focus-visible{outline:1px solid #fff9ee;outline-offset:1px;border-radius:3px}
-@media(hover:hover){#computer:hover:after{opacity:1}}
-#computer:focus-visible:after,#computer:active:after{opacity:1}
+/* Keep the brackets on the CRT bezel. The button stays large enough for touch
+   even when the projected glass is only a few pixels wide. */
+#computer {
+  appearance:none; position:absolute; z-index:4;
+  --gap:clamp(10px,calc(var(--glass) * .28),24px);
+  transform:translate(-50%,-50%);
+  min-width:max(52px,calc(var(--glass) * 1.4 + var(--gap) + 8px));
+  min-height:max(52px,calc(var(--glass) * 1.49 + var(--gap) + 8px));
+  padding:0; margin:0; border:0; background:none; color:#fff9ee;
+  cursor:pointer; touch-action:manipulation; -webkit-tap-highlight-color:transparent;
+}
+#computer::before {
+  content:""; position:absolute; pointer-events:none;
+  --arm:clamp(5px,calc(var(--glass) * .14),10px);
+  --stroke:linear-gradient(currentColor,currentColor);
+  left:50%; top:calc(50% + var(--glass) * .075);
+  transform:translate(-50%,-50%);
+  width:calc(var(--glass) * 1.4 + var(--gap));
+  height:calc(var(--glass) * 1.34 + var(--gap));
+  background-image:var(--stroke),var(--stroke),var(--stroke),var(--stroke),
+                   var(--stroke),var(--stroke),var(--stroke),var(--stroke);
+  background-position:0 0,0 0,100% 0,100% 0,100% 100%,100% 100%,0 100%,0 100%;
+  background-size:var(--arm) 1px,1px var(--arm);
+  background-repeat:no-repeat; opacity:1;
+}
+@media (prefers-reduced-motion:no-preference) {
+  #computer:not([hidden]) { animation:computerArrival .48s ease-out .28s backwards }
+  #computer::before { animation:computerPulse 3.4s ease-in-out .85s infinite }
+  @keyframes computerArrival { from {opacity:0} to {opacity:1} }
+  @keyframes computerPulse { 0%,100% {opacity:1} 52% {opacity:.5} }
+}
+@media (hover:hover) {
+  #computer:hover::before { animation:none; opacity:1 }
+}
+#computer:focus-visible { outline:1px solid currentColor; outline-offset:2px; border-radius:3px }
+#computer:is(:focus-visible,:active)::before { animation:none; opacity:1 }
 #computer[aria-busy=true]{cursor:progress}
 #profile{position:absolute;pointer-events:none;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;white-space:pre}
 #room[data-shot=paper] #profile{clip-path:none;box-sizing:border-box;white-space:pre-line;color:#b9ece2;text-shadow:0 0 .5em #9affff77;background:radial-gradient(#052531,#02131a);font-family:Menlo,monospace;line-height:1.42;border-radius:6%;transform:translate(-50%,-50%);text-align:left}

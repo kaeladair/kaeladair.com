@@ -27,7 +27,7 @@ Open [localhost](http://127.0.0.1:8000/). The output goes to `public/`. Pushing 
 - The sky draws after solid geometry at rest. The desk uploads one image at a time, and the skyline pauses while indoors.
 - If a travel image is late, the optical zoom eases forward until the streets are ready. The remaining camera move keeps its normal speed. On phones without offscreen WebGL the renderer pauses setup work during the return trip.
 - The pool uses a reflected camera and a refracted view of the basin. Water, glass, passing cars, palms, coffee steam and the CRT display run in the browser.
-- The desktop and mobile routes share one screen resolution from the final approach through the computer close-up. The CRT hit area follows the projected glass. Type on the screen is drawn from strokes and sampled on the curved mesh.
+- The desktop and mobile routes share one screen resolution from the final approach through the computer close-up. Four softly pulsing corners mark the CRT once the camera settles. The hit area follows the projected glass and stays at least 52 CSS pixels across. The corners hold still on hover, keyboard focus and reduced motion. Type on the screen is drawn from strokes and sampled on the curved mesh.
 - Reduced motion skips the camera move. A still view is available if WebGL 2 is unavailable.
 - All runtime assets are served from the same origin. The site has no analytics or external font requests.
 
